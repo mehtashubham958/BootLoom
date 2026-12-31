@@ -46,6 +46,7 @@ export function PersistenceModal({
   const [persistPassphrase, setPersistPassphrase] = useState("");
   const [resizeDatPath, setResizeDatPath] = useState("");
   const [resizeDeltaMb, setResizeDeltaMb] = useState(1024);
+  const [resizePassphrase, setResizePassphrase] = useState("");
 
   const usbMount = selectedDrive?.mountpoints[0] || "";
   const isFat32 = /fat|vfat|msdos/i.test(usbFsType);
@@ -292,6 +293,15 @@ export function PersistenceModal({
                 title="Delta MB"
               />
             </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <span className="mono">LUKS2 Passphrase (only if .dat is encrypted)</span>
+              <input
+                type="password"
+                value={resizePassphrase}
+                onChange={(e) => setResizePassphrase(e.target.value)}
+                placeholder="Leave blank for unencrypted ext2/3/4/xfs .dat"
+              />
+            </div>
             <div className="modal-actions">
               <button className="btn-secondary" onClick={() => setShowPersistModal(false)}>
                 {t("btnCancel")}
@@ -302,12 +312,15 @@ export function PersistenceModal({
                 onClick={async () => {
                   const datPath = resizeDatPath.trim();
                   const deltaMb = resizeDeltaMb;
+                  const pass = resizePassphrase;
                   setShowPersistModal(false);
+                  setResizePassphrase("");
                   setIsCreatingPersist(true);
                   try {
                     const out = await invoke<string>("resize_persistence_cmd", {
                       datPath,
                       deltaMb,
+                      passphrase: pass || null,
                     });
                     setTaskPct(100);
                     setStatusMsg(out);

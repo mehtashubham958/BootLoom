@@ -8,7 +8,7 @@ use bootloom_core::{
     bind_netboot_listener, bind_tftp_socket, clone_bootloom_usb_dirs, compute_file_hashes,
     create_bootloom_persistence, create_luks_vault, create_vlnk_shortcut, curated_app_catalog,
     curated_catalog_effective, deploy_windows_to_go, download_catalog_iso_verified,
-    export_diag_bundle, export_profile_to_usb, extend_bootloom_persistence,
+    export_diag_bundle, export_profile_to_usb, extend_bootloom_persistence_with_pass,
     find_core_resources_dir, find_outdated_iso_pairs, format_usb_single_partition,
     generate_autounattend_xml, generate_kickstart_cfg, generate_linux_bootstrap_targeted,
     generate_ubuntu_autoinstall, generate_windows_bootstrap_targeted, index_offline_vault,
@@ -91,10 +91,10 @@ fn print_usage() {
     println!("  {EMERALD}bootloom-cli verify{RESET} <usb_mount_dir> [size_mb]");
     println!("  {EMERALD}bootloom-cli hashes{RESET} <file_path>");
     println!("  {EMERALD}bootloom-cli persistence{RESET} <usb_mount_dir> <filename> <size_mb> [--label casper-rw] [--fs ext4|xfs] [--iso /os.iso] [--passphrase P]");
-    println!("  {EMERALD}bootloom-cli resize{RESET} <persistence.dat> <delta_mb>");
+    println!("  {EMERALD}bootloom-cli resize{RESET} <persistence.dat> <delta_mb> [--passphrase P]");
     println!("  {EMERALD}bootloom-cli vlnk{RESET} <local_image_path> <usb_mount_dir>");
     println!("  {EMERALD}bootloom-cli clone{RESET} <master_usb_mount> <target_usb_mount> [more...]");
-    println!("  {EMERALD}bootloom-cli wtg{RESET} <device_id> <win_iso_or_wim> [--list | --index 1 --label WinToGo --yes]");
+    println!("  {EMERALD}bootloom-cli wtg{RESET} <win_iso_or_wim> --list  |  wtg <device_id> <win_iso_or_wim> [--index 1 --label WinToGo --yes]");
     println!("  {EMERALD}bootloom-cli unattended{RESET} <windows|ubuntu|kickstart> [--user U] [--pass P] [--host H] [--tz TZ] [--wifi-ssid S] [--wifi-pass P] [--bypass-hw] [--bypass-nro] [--no-bitlocker] [--debloat] [--out-usb DIR] [--iso /os.iso]");
     println!("  {EMERALD}bootloom-cli apps{RESET} <list | search <pm> <query> | generate --apps a,b [--pm auto] [--live winget:Pkg] [--out-usb DIR]>");
     println!("  {EMERALD}bootloom-cli cloudinit{RESET} <usb_mount_dir> [--prefix node] [--index 1] [--ip CIDR] [--gw IP] [--ssh-key KEY]");
@@ -201,9 +201,10 @@ fn try_spawn_terminal_tui() -> bool {
 
     #[cfg(target_os = "macos")]
     {
+        let shell_q = exe_str.replace('\'', "'\\''");
+        let as_q = shell_q.replace('\\', "\\\\").replace('"', "\\\"");
         let script = format!(
-            "tell application \"Terminal\" to do script \"BOOTLOOM_TUI_SPAWNED=1 '{}' tui\"\ntell application \"Terminal\" to activate",
-            exe_str.replace('\\', "\\\\").replace('"', "\\\"")
+            "tell application \"Terminal\" to do script \"BOOTLOOM_TUI_SPAWNED=1 '{as_q}' tui\"\ntell application \"Terminal\" to activate"
         );
         std::process::Command::new("osascript")
             .args(["-e", &script])
@@ -467,17 +468,18 @@ async fn run_cli(args: &[String]) -> i32 {
         }
         Some("resize") => {
             let (Some(dat), Some(delta_s)) = (args.get(1), args.get(2)) else {
-                eprintln!("Usage: bootloom-cli resize <persistence.dat> <delta_mb>");
+                eprintln!("Usage: bootloom-cli resize <persistence.dat> <delta_mb> [--passphrase P]");
                 return 2;
             };
             let Ok(delta_mb) = delta_s.parse::<i64>() else {
                 eprintln!("Invalid delta MB integer: {delta_s}");
                 return 2;
             };
+            let pass = flag_value(args, "--passphrase");
             let script = find_core_resources_dir()
                 .map(|r| r.join("installer").join("ExtendPersistentImg.sh"))
                 .unwrap_or_else(|| PathBuf::from("resources/installer/ExtendPersistentImg.sh"));
-            match extend_bootloom_persistence(&script, &PathBuf::from(dat), delta_mb) {
+            match extend_bootloom_persistence_with_pass(&script, &PathBuf::from(dat), delta_mb, pass) {
                 Ok(msg) => {
                     println!("{msg}");
                     0
@@ -1054,15 +1056,20 @@ async fn run_cli(args: &[String]) -> i32 {
             };
             println!("BootLoom Netboot HTTP listening on 0.0.0.0:{port} serving {}", dir.display());
             if tftp_port > 0 {
-                if let Ok(sk) = bind_tftp_socket(tftp_port).await {
-                    let dir2 = dir.clone();
-                    let krn = assets_dir.as_ref().map(|d| d.join("ipxe.krn")).filter(|p| p.is_file());
-                    let tx2 = tx_log.clone();
-                    let (_tx_stop_t, rx_stop_t) = oneshot::channel();
-                    println!("BootLoom TFTP listening on UDP :{tftp_port}");
-                    tokio::spawn(async move {
-                        serve_tftp_with_logs(sk, dir2, port, krn, Some(tx2), rx_stop_t).await;
-                    });
+                match bind_tftp_socket(tftp_port).await {
+                    Ok(sk) => {
+                        let dir2 = dir.clone();
+                        let krn = assets_dir.as_ref().map(|d| d.join("ipxe.krn")).filter(|p| p.is_file());
+                        let tx2 = tx_log.clone();
+                        let (_tx_stop_t, rx_stop_t) = oneshot::channel();
+                        println!("BootLoom TFTP listening on UDP :{tftp_port}");
+                        tokio::spawn(async move {
+                            serve_tftp_with_logs(sk, dir2, port, krn, Some(tx2), rx_stop_t).await;
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("Warning: TFTP UDP :{tftp_port} bind failed ({e}); running HTTP-only (use --no-tftp to silence).");
+                    }
                 }
             }
             let (_tx_stop_h, rx_stop_h) = oneshot::channel();
@@ -1182,7 +1189,12 @@ async fn run_cli(args: &[String]) -> i32 {
                 }
             }
         }
-        _ => {
+        Some(unknown) => {
+            eprintln!("Unknown command: '{unknown}'\n");
+            print_usage();
+            2
+        }
+        None => {
             print_usage();
             0
         }

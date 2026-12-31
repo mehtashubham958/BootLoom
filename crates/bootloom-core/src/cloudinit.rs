@@ -11,9 +11,32 @@ pub struct HomelabNodeConfig {
     pub ssh_authorized_key: String,
 }
 
+fn sanitize_yaml_token(raw: &str, fallback: &str) -> String {
+    let s: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    if s.is_empty() { fallback.to_string() } else { s }
+}
+
+fn yaml_single_quote(s: &str) -> String {
+    let clean: String = s.chars().filter(|c| *c != '\0' && *c != '\r' && *c != '\n').collect();
+    format!("'{}'", clean.replace('\'', "''"))
+}
+
 impl HomelabNodeConfig {
     pub fn hostname(&self) -> String {
-        format!("{}-{:02}", self.hostname_prefix, self.node_index)
+        let clean: String = self
+            .hostname_prefix
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(48)
+            .collect();
+        let trimmed = clean.trim_matches('-');
+        let prefix = if trimmed.is_empty() { "node" } else { trimmed };
+        format!("{prefix}-{:02}", self.node_index)
     }
 
     pub fn render_meta_data(&self) -> String {
@@ -22,17 +45,26 @@ impl HomelabNodeConfig {
     }
 
     pub fn render_user_data(&self) -> String {
-        format!(
-            "#cloud-config\nhostname: {}\nssh_authorized_keys:\n  - {}\n",
-            self.hostname(),
-            self.ssh_authorized_key
-        )
+        let host = self.hostname();
+        let key_clean = sanitize_yaml_token(&self.ssh_authorized_key, "");
+        if key_clean.is_empty() {
+            format!("#cloud-config\nhostname: {}\n", yaml_single_quote(&host))
+        } else {
+            format!(
+                "#cloud-config\nhostname: {}\nssh_authorized_keys:\n  - {}\n",
+                yaml_single_quote(&host),
+                yaml_single_quote(&key_clean)
+            )
+        }
     }
 
     pub fn render_network_config(&self) -> String {
+        let cidr = sanitize_yaml_token(&self.static_ip_cidr, "192.168.1.50/24");
+        let gw = sanitize_yaml_token(&self.gateway, "192.168.1.1");
         format!(
-            "version: 2\nethernets:\n  eth0:\n    addresses: [{}]\n    gateway4: {}\n    nameservers:\n      addresses: [1.1.1.1, 8.8.8.8]\n",
-            self.static_ip_cidr, self.gateway
+            "version: 2\nethernets:\n  eth0:\n    addresses: [{}]\n    routes:\n      - to: default\n        via: {}\n    nameservers:\n      addresses: [1.1.1.1, 8.8.8.8]\n",
+            yaml_single_quote(&cidr),
+            yaml_single_quote(&gw)
         )
     }
 
@@ -254,6 +286,10 @@ mod tests {
         assert_eq!(&data[16 * 2048 + 1..16 * 2048 + 6], b"CD001");
         assert!(data[16 * 2048 + 40..16 * 2048 + 46] == *b"cidata");
         assert_eq!(&data[17 * 2048 + 88..17 * 2048 + 91], &[0x25, 0x2F, 0x45]);
+        let net = cfg.render_network_config();
+        assert!(net.contains("routes:"));
+        assert!(net.contains("via: '10.0.0.1'"));
+        assert!(!net.contains("gateway4:"));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&iso);
     }

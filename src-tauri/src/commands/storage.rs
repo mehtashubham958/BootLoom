@@ -2,7 +2,7 @@ use crate::commands::{emit_indeterminate, emit_progress, resolve_resources_dir};
 use bootloom_core::{
     add_artifact_to_offline_vault, batch_copy_to_targets_with_progress, clone_bootloom_usb_dirs,
     create_bootloom_persistence_with_progress, create_luks_vault_with_progress,
-    extend_bootloom_persistence, index_offline_vault, reset_windows_password_linux,
+    extend_bootloom_persistence_with_pass, index_offline_vault, reset_windows_password_linux,
     unlock_bitlocker_linux, unlock_luks_linux, validate_safe_filename, CachedArtifact,
 };
 use std::path::PathBuf;
@@ -57,13 +57,19 @@ pub async fn resize_persistence_cmd(
     app: AppHandle,
     dat_path: String,
     delta_mb: i64,
+    passphrase: Option<String>,
 ) -> Result<String, String> {
     let script = resolve_resources_dir(&app)
         .join("installer")
         .join("ExtendPersistentImg.sh");
     emit_indeterminate(&app, &format!("Resizing persistence image by {delta_mb} MB..."));
     let res = tauri::async_runtime::spawn_blocking(move || {
-        extend_bootloom_persistence(&script, &PathBuf::from(&dat_path), delta_mb)
+        extend_bootloom_persistence_with_pass(
+            &script,
+            &PathBuf::from(&dat_path),
+            delta_mb,
+            passphrase.as_deref(),
+        )
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))?;

@@ -10,6 +10,13 @@ pub struct IsoUpdateCandidate {
 }
 
 fn extract_digits_version(s: &str) -> String {
+    // Prefer the first dotted version or release token (e.g. "24H2 (26100)" -> "24h2", "26.04.1 LTS" -> "26.04.1")
+    for tok in s.split(|c: char| c.is_whitespace() || c == '(' || c == ')') {
+        let t = tok.trim_start_matches('v').trim_matches('.');
+        if !t.is_empty() && t.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            return t.to_ascii_lowercase();
+        }
+    }
     s.chars()
         .filter(|c| c.is_ascii_digit() || *c == '.')
         .collect::<String>()
@@ -39,6 +46,9 @@ fn find_matching_local<'a>(entry: &IsoEntry, local_filenames: &'a [String]) -> O
     let stem_under = stem.replace('-', "_");
     let wants_server = entry.id.contains("server");
     let wants_kde = entry.id.contains("kde");
+    let wants_netinst = entry.id.contains("netinst");
+    let wants_live = entry.id.contains("live");
+    let wants_ltsc = entry.id.contains("ltsc");
     let is_special = entry.id == "freedos" || entry.id == "memtest86plus" || entry.id == "dragonflybsd";
     if stem.len() < 4 && !is_special {
         return None;
@@ -50,6 +60,37 @@ fn find_matching_local<'a>(entry: &IsoEntry, local_filenames: &'a [String]) -> O
         if is_current_ver {
             return false;
         }
+        // Keep distinct LTS / major tracks separate so updating Ubuntu 26.04 or FreeBSD 15 never deletes 24.04 or 14.x
+        if entry.id == "ubuntu-26.04" && fl.contains("24.04") {
+            return false;
+        }
+        if entry.id == "ubuntu-24.04" && fl.contains("26.04") {
+            return false;
+        }
+        if entry.id == "freebsd-15" && fl.contains("freebsd-14.") {
+            return false;
+        }
+        if entry.id == "freebsd-14" && fl.contains("freebsd-15.") {
+            return false;
+        }
+        if (entry.id == "ubuntu-26.04" || entry.id == "ubuntu-24.04") && fl.contains("server") {
+            return false;
+        }
+        if entry.id == "fedora-ws" && fl.contains("kde") {
+            return false;
+        }
+        if entry.id == "debian-live" && fl.contains("netinst") {
+            return false;
+        }
+        if entry.id == "debian-netinst" && fl.contains("live") {
+            return false;
+        }
+        if entry.id == "win11-ent-eval" && fl.contains("ltsc") {
+            return false;
+        }
+        if entry.id == "win11-ltsc-eval" && !fl.contains("ltsc") {
+            return false;
+        }
         let stem_hit = fl.starts_with(&stem)
             || fl.starts_with(&stem_under)
             || (entry.id == "memtest86plus" && fl.starts_with("mt86plus"))
@@ -58,6 +99,9 @@ fn find_matching_local<'a>(entry: &IsoEntry, local_filenames: &'a [String]) -> O
         stem_hit
             && (!wants_server || fl.contains("server"))
             && (!wants_kde || fl.contains("kde"))
+            && (!wants_netinst || fl.contains("netinst"))
+            && (!wants_live || fl.contains("live"))
+            && (!wants_ltsc || fl.contains("ltsc"))
     })
 }
 

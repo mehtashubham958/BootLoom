@@ -103,14 +103,19 @@ impl BootLoomConfig {
         serde_json::to_string_pretty(self)
     }
 
-    pub fn load_from_drive(mount_root: &Path) -> Self {
+    pub fn try_load_from_drive(mount_root: &Path) -> Result<Self, String> {
         let p = mount_root.join("ventoy").join("ventoy.json");
-        if let Ok(txt) = std::fs::read_to_string(p) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&txt) {
-                return cfg;
-            }
+        if !p.exists() {
+            return Ok(Self::default());
         }
-        Self::default()
+        let txt = std::fs::read_to_string(&p)
+            .map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
+        serde_json::from_str::<Self>(&txt)
+            .map_err(|e| format!("Invalid JSON in {} (refusing to overwrite): {e}", p.display()))
+    }
+
+    pub fn load_from_drive(mount_root: &Path) -> Self {
+        Self::try_load_from_drive(mount_root).unwrap_or_default()
     }
 
     pub fn save_to_drive(&self, mount_root: &Path) -> std::io::Result<()> {
@@ -119,7 +124,10 @@ impl BootLoomConfig {
         let json = self
             .to_json_pretty()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(dir.join("ventoy.json"), json)
+        let dest = dir.join("ventoy.json");
+        let tmp = dir.join(format!(".ventoy.json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, json)?;
+        std::fs::rename(&tmp, &dest)
     }
 }
 

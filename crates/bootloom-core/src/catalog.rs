@@ -432,7 +432,7 @@ pub fn curated_catalog() -> Vec<IsoEntry> {
             "1.3",
             IsoCategory::Rescue,
             "FD13-LiveCD.zip",
-            "DOS-compatible environment for legacy BIOS flashers (.zip — extract ISO to USB).",
+            "DOS-compatible environment for legacy BIOS flashers (.zip — auto-extracted to .iso).",
             "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/FD13-LiveCD.zip",
             None,
             0.4,
@@ -465,7 +465,7 @@ pub fn curated_catalog() -> Vec<IsoEntry> {
             "OpenBSD",
             "8.0",
             IsoCategory::Bsd,
-            "openbsd-8.0-install80-amd64.iso",
+            "install80.iso",
             "Proactive-security UNIX OS known for OpenSSH, pf firewall, and code audits.",
             "https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/install80.iso",
             Some("https://cdn.openbsd.org/pub/OpenBSD/8.0/amd64/SHA256"),
@@ -595,21 +595,108 @@ fn feed_cache_path() -> std::path::PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .or_else(|| std::env::var_os("APPDATA"))
         .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+        })
         .unwrap_or_else(std::env::temp_dir);
     base.join("bootloom").join("catalog-feed.json")
 }
 
-/// Merge updated `IsoEntry` records over the curated catalog by unique `id` (preserving unknown items).
+fn host_root_domain(host: &str) -> String {
+    let lower = host.to_ascii_lowercase();
+    let parts: Vec<&str> = lower.split('.').collect();
+    if parts.len() >= 3 {
+        let sld = parts[parts.len() - 2];
+        let tld = parts[parts.len() - 1];
+        if tld.len() == 2 && matches!(sld, "co" | "ac" | "org" | "net" | "gov" | "edu" | "com" | "or" | "ne") {
+            return format!("{}.{}.{}", parts[parts.len() - 3], sld, tld);
+        }
+    }
+    if parts.len() >= 2 {
+        format!("{}.{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        lower
+    }
+}
+
+fn shared_forge_prefix(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, raw_path) = rest.split_once('/')?;
+    let path = raw_path.split(&['?', '#'][..]).next().unwrap_or(raw_path);
+    let h = host.to_ascii_lowercase();
+    let raw_segs: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if raw_segs.iter().any(|s| {
+        let low = s.to_ascii_lowercase();
+        *s == "." || *s == ".." || low.contains("%2e") || low.contains("%2f") || low.contains('\\')
+    }) {
+        return None;
+    }
+    if h == "github.com" {
+        let owner = *raw_segs.first()?;
+        return Some(format!("github.com/{}", owner.to_ascii_lowercase()));
+    }
+    if h == "downloads.sourceforge.net" && raw_segs.first().copied() == Some("project") {
+        let proj = *raw_segs.get(1)?;
+        return Some(format!("downloads.sourceforge.net/project/{}", proj.to_ascii_lowercase()));
+    }
+    None
+}
+
+fn override_preserves_trust(orig: &IsoEntry, upd: &IsoEntry) -> bool {
+    let Ok(orig_host) = crate::downloader::validate_download_url(&orig.url, None) else {
+        return false;
+    };
+    let Ok(new_host) = crate::downloader::validate_download_url(&upd.url, None) else {
+        return false;
+    };
+    if host_root_domain(&orig_host) != host_root_domain(&new_host) {
+        return false;
+    }
+    if let Some(orig_prefix) = shared_forge_prefix(&orig.url) {
+        if shared_forge_prefix(&upd.url).as_deref() != Some(orig_prefix.as_str()) {
+            return false;
+        }
+    }
+    if let Some(orig_sha) = &orig.sha256_url {
+        let Some(upd_sha) = &upd.sha256_url else {
+            return false;
+        };
+        let Ok(orig_sha_host) = crate::downloader::validate_download_url(orig_sha, None) else {
+            return false;
+        };
+        let Ok(new_sha_host) = crate::downloader::validate_download_url(upd_sha, None) else {
+            return false;
+        };
+        if host_root_domain(&orig_sha_host) != host_root_domain(&new_sha_host) {
+            return false;
+        }
+        if let Some(orig_sha_prefix) = shared_forge_prefix(orig_sha) {
+            if shared_forge_prefix(upd_sha).as_deref() != Some(orig_sha_prefix.as_str()) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Merge updated `IsoEntry` records over the curated catalog by unique `id` (enforcing URL & domain trust invariants).
 pub fn merge_catalog_entries(mut base: Vec<IsoEntry>, updates: Vec<IsoEntry>) -> Vec<IsoEntry> {
     for upd in updates {
-        if !upd.url.starts_with("https://")
-            || upd.id.trim().is_empty()
-            || upd.filename.contains(['/', '\\', '\0'])
+        if upd.id.trim().is_empty()
+            || crate::downloader::validate_download_url(&upd.url, None).is_err()
+            || crate::downloader::validate_safe_filename(&upd.filename).is_err()
         {
             continue;
         }
+        if let Some(su) = &upd.sha256_url {
+            if crate::downloader::validate_download_url(su, None).is_err() {
+                continue;
+            }
+        }
         if let Some(slot) = base.iter_mut().find(|e| e.id == upd.id) {
-            *slot = upd;
+            if override_preserves_trust(slot, &upd) {
+                *slot = upd;
+            }
         } else {
             base.push(upd);
         }
@@ -631,26 +718,33 @@ pub fn curated_catalog_effective() -> Vec<IsoEntry> {
 
 /// Fetch a remote JSON ISO catalog feed over HTTPS, validate every entry, cache it locally, and return the merged catalog.
 pub async fn refresh_catalog_from_feed(feed_url: &str) -> Result<Vec<IsoEntry>, String> {
+    const MAX_FEED_BYTES: usize = 2 * 1024 * 1024;
     let trimmed = feed_url.trim();
-    if !trimmed.starts_with("https://") {
-        return Err("Catalog feed URL must use https://".to_string());
-    }
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .user_agent("BootLoom/0.1")
-        .build()
+    crate::downloader::validate_download_url(trimmed, None).map_err(|e| e.to_string())?;
+    let client = crate::downloader::build_hardened_http_client_pub(std::time::Duration::from_secs(12))
         .map_err(|e| e.to_string())?;
-    let res = client
-        .get(trimmed)
-        .send()
-        .await
-        .map_err(|e| format!("Failed to fetch catalog feed: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("Catalog feed HTTP error: {e}"))?;
-    let body = res
-        .text()
-        .await
-        .map_err(|e| format!("Failed reading catalog feed: {e}"))?;
+    let bytes = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let res = client
+            .get(trimmed)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to fetch catalog feed: {e}"))?
+            .error_for_status()
+            .map_err(|e| format!("Catalog feed HTTP error: {e}"))?;
+        if res.content_length().is_some_and(|n| n > MAX_FEED_BYTES as u64) {
+            return Err("Catalog feed exceeds 2 MB safety limit".to_string());
+        }
+        res.bytes()
+            .await
+            .map_err(|e| format!("Failed reading catalog feed: {e}"))
+    })
+    .await
+    .map_err(|_| "Catalog feed request timed out after 20s".to_string())??;
+    if bytes.len() > MAX_FEED_BYTES {
+        return Err("Catalog feed exceeds 2 MB safety limit".to_string());
+    }
+    let body = String::from_utf8(bytes.to_vec())
+        .map_err(|e| format!("Catalog feed is not valid UTF-8: {e}"))?;
     let updates: Vec<IsoEntry> = serde_json::from_str(&body)
         .map_err(|e| format!("Invalid catalog JSON feed: {e}"))?;
 
@@ -702,5 +796,63 @@ mod tests {
             merged.iter().find(|e| e.id == "ubuntu-26.04").unwrap().version,
             "26.04.2 LTS"
         );
+
+        // Verify domain-pinning & checksum-downgrade protection against malicious feed overrides
+        let hijacked = merge_catalog_entries(
+            cat.clone(),
+            vec![iso(
+                "ubuntu-26.04",
+                "Ubuntu Evil",
+                "99.0",
+                IsoCategory::Linux,
+                "evil.iso",
+                "Hijacked domain",
+                "https://evil.example.com/evil.iso",
+                None,
+                1.0,
+            )],
+        );
+        assert_eq!(
+            hijacked.iter().find(|e| e.id == "ubuntu-26.04").unwrap().url,
+            cat.iter().find(|e| e.id == "ubuntu-26.04").unwrap().url
+        );
+
+        let gh_hijack = merge_catalog_entries(
+            cat.clone(),
+            vec![iso(
+                "rescuezilla",
+                "Rescuezilla Evil",
+                "9.9",
+                IsoCategory::Rescue,
+                "evil.iso",
+                "Hijacked GitHub owner",
+                "https://github.com/attacker/rescuezilla/releases/download/v9/evil.iso",
+                Some("https://github.com/attacker/rescuezilla/releases/download/v9/SHA256SUM"),
+                1.0,
+            )],
+        );
+        assert_eq!(
+            gh_hijack.iter().find(|e| e.id == "rescuezilla").unwrap().url,
+            cat.iter().find(|e| e.id == "rescuezilla").unwrap().url
+        );
+        let gh_dotdot_hijack = merge_catalog_entries(
+            cat.clone(),
+            vec![iso(
+                "rescuezilla",
+                "Rescuezilla Evil",
+                "9.9",
+                IsoCategory::Rescue,
+                "evil.iso",
+                "Dot-segment traversal hijack",
+                "https://github.com/rescuezilla/../attacker/repo/releases/download/v9/evil.iso",
+                Some("https://github.com/rescuezilla/../attacker/repo/releases/download/v9/SHA256SUM"),
+                1.0,
+            )],
+        );
+        assert_eq!(
+            gh_dotdot_hijack.iter().find(|e| e.id == "rescuezilla").unwrap().url,
+            cat.iter().find(|e| e.id == "rescuezilla").unwrap().url
+        );
+        assert_ne!(host_root_domain("mirror.ox.ac.uk"), host_root_domain("evil.ac.uk"));
     }
 }

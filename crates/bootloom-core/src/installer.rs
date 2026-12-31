@@ -70,7 +70,7 @@ pub fn build_windows_installer_args(
     cli_args
 }
 
-/// Install or non-destructively upgrade BootLoom's bootloader, theme, `ipxe.krn`, and diagnostics ISO.
+/// Install or non-destructively upgrade BootLoom's bootloader, GRUB2 theme, and Netboot (`ipxe.krn`/`ipxe.efi`/`wimboot`) assets.
 pub async fn install_bootloom_bootloader<F>(
     opts: InstallBootLoomOptions,
     mut on_progress: F,
@@ -250,8 +250,6 @@ if ($sub) {{ Copy-Item -Path \"$($sub.FullName)\\*\" -Destination '{wd}' -Recurs
 
         #[cfg(target_os = "windows")]
         {
-            use std::process::Command;
-
             on_progress(35, "Running elevated Ventoy2Disk_X64 installer...");
             let phy_num = binding
                 .device_id
@@ -269,25 +267,16 @@ if ($sub) {{ Copy-Item -Path \"$($sub.FullName)\\*\" -Destination '{wd}' -Recurs
             );
             let guard = binding.windows_revalidation_ps(phy_num);
             let exe_q = exe.display().to_string().replace('\'', "''");
-            let wd_q = win_dir.display().to_string().replace('\'', "''");
-            let inner_ps = format!("{guard} & '{exe_q}' {}", cli_args.join(" "));
-            let ps_run = format!(
-                "$p = Start-Process -FilePath 'powershell' -WorkingDirectory '{wd_q}' -ArgumentList '-NoProfile', '-Command', '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-                inner_ps.replace('\'', "''")
+            let arg_list = cli_args
+                .iter()
+                .map(|a| format!("'{}'", a.replace('\'', "''")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let inner_ps = format!(
+                "{guard} $p = Start-Process -FilePath '{exe_q}' -ArgumentList @({arg_list}) -Wait -PassThru; if ($p.ExitCode -ne 0) {{ throw \"Ventoy2Disk_X64 exited with code $($p.ExitCode)\" }}"
             );
-            let out = Command::new("powershell")
-                .args(["-NoProfile", "-Command", &ps_run])
-                .output()
-                .map_err(|e| format!("Failed to launch Windows installer: {e}"))?;
-            if !out.status.success() {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let detail = if !err.is_empty() { err } else { msg };
-                return Err(format!(
-                    "Windows installer failed (exit {}): {detail}",
-                    out.status
-                ));
-            }
+            crate::drives::run_elevated_powershell(&inner_ps, Some(&win_dir))
+                .map_err(|e| format!("Windows installer failed: {e}"))?;
 
             on_progress(85, "Applying BootLoom theme & iPXE Netboot menu...");
             std::thread::sleep(std::time::Duration::from_secs(2));

@@ -52,7 +52,7 @@ RAW="$3"
 MNT="$4"
 mkdir -p "$RAW" "$MNT"
 dislocker -V "$DEV" -p"$KEY" -- "$RAW"
-mount -o loop,ro "$RAW/dislocker-file" "$MNT" || mount -o loop "$RAW/dislocker-file" "$MNT"
+mount -o loop "$RAW/dislocker-file" "$MNT" || mount -o loop,ro "$RAW/dislocker-file" "$MNT"
 "#;
         let out = Command::new("pkexec")
             .args(["sh", "-c", script, "bootloom-bitlocker", dev, key, raw_dir, mnt])
@@ -67,7 +67,6 @@ mount -o loop,ro "$RAW/dislocker-file" "$MNT" || mount -o loop "$RAW/dislocker-f
     }
     #[cfg(target_os = "windows")]
     {
-        use std::process::Command;
         let _ = mount_dir;
         let drv = device.trim().trim_end_matches(['\\', '/', ':']);
         if drv.len() != 1 || !drv.chars().all(|c| c.is_ascii_alphabetic()) {
@@ -77,25 +76,9 @@ mount -o loop,ro "$RAW/dislocker-file" "$MNT" || mount -o loop "$RAW/dislocker-f
         if !key.chars().all(|c| c.is_ascii_digit() || c == '-') || key.len() < 16 {
             return Err("Recovery key must be the 48-digit BitLocker numerical recovery password.".to_string());
         }
-        let ps = format!("manage-bde -unlock {drv}: -RecoveryPassword '{key}'");
-        let runner = format!(
-            "$p = Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile', '-Command', '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-            ps.replace('\'', "''")
-        );
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &runner])
-            .output()
-            .map_err(|e| format!("Failed to invoke manage-bde: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let detail = if !err.is_empty() { err } else { msg };
-            return Err(if detail.is_empty() {
-                format!("manage-bde unlock failed with status {}", out.status)
-            } else {
-                detail
-            });
-        }
+        let ps = format!("manage-bde -unlock {drv}: -RecoveryPassword '{key}'; if ($LASTEXITCODE -ne 0) {{ throw \"manage-bde exited with code $LASTEXITCODE\" }}");
+        crate::drives::run_elevated_powershell(&ps, None)
+            .map_err(|e| format!("manage-bde unlock failed: {e}"))?;
         Ok(format!("Unlocked BitLocker drive {drv}: on Windows"))
     }
     #[cfg(target_os = "macos")]
@@ -136,8 +119,11 @@ set -e
 DEV="$1"
 MAPPER="$2"
 MNT="$3"
-PASS="$(cat)"
-printf "%s" "$PASS" | cryptsetup luksOpen "$DEV" "$MAPPER" -
+umask 077
+KEYFILE=$(mktemp /tmp/bl_rkey_XXXXXX)
+trap 'rm -f "$KEYFILE" 2>/dev/null || true' EXIT
+cat > "$KEYFILE"
+cryptsetup luksOpen --key-file "$KEYFILE" "$DEV" "$MAPPER"
 mkdir -p "$MNT"
 mount "/dev/mapper/$MAPPER" "$MNT"
 "#;
@@ -200,10 +186,21 @@ pub fn reset_windows_password_linux(sam_path: &str, username: &str) -> Result<St
             let _ = stdin.write_all(b"1\n2\nq\ny\n");
         }
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let stdout_txt = String::from_utf8_lossy(&out.stdout).to_string();
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            return Err(if !err.is_empty() { err } else { msg });
+            return Err(if !err.is_empty() { err } else { stdout_txt.trim().to_string() });
+        }
+        let low = stdout_txt.to_ascii_lowercase();
+        if low.contains("user not found")
+            || low.contains("failed to write")
+            || low.contains("cannot write")
+            || low.contains("file does not seem to be a registry hive")
+            || low.contains("unable to open")
+            || low.contains("error:")
+            || low.contains("no such file")
+        {
+            return Err(format!("chntpw reported an error: {}", stdout_txt.trim()));
         }
         Ok(format!("Cleared password & unlocked Windows account '{user}' in {sam}"))
     }

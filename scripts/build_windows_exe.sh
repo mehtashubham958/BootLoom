@@ -43,10 +43,11 @@ if [ ! -x /opt/cargo/bin/rustup ]; then
 fi
 rustup target add x86_64-pc-windows-gnu
 
+npm ci --no-audit --no-fund
 cargo build --release --target x86_64-pc-windows-gnu -p bootloom-cli
 npm run tauri build -- --target x86_64-pc-windows-gnu --bundles nsis
 
-chown -R "${HOST_UID:-1000}:${HOST_GID:-1000}" /work/target/x86_64-pc-windows-gnu /work/dist 2>/dev/null || true
+chown -R "${HOST_UID:-1000}:${HOST_GID:-1000}" /work/target/x86_64-pc-windows-gnu /work/node_modules /work/dist 2>/dev/null || true
 ls -lh /work/target/x86_64-pc-windows-gnu/release/bootloom-app.exe \
        /work/target/x86_64-pc-windows-gnu/release/bootloom-cli.exe \
        /work/target/x86_64-pc-windows-gnu/release/bundle/nsis/*.exe

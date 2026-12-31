@@ -327,15 +327,6 @@ pub fn generate_autounattend_xml(p: &UnattendedParams) -> String {
 
     let mut first_logon_cmds = Vec::new();
     let mut order = 1;
-    if p.win11_bypass_nro {
-        first_logon_cmds.push(format!(
-            r#"        <SynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
-          <Order>{order}</Order>
-          <CommandLine>reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</CommandLine>
-        </SynchronousCommand>"#
-        ));
-        order += 1;
-    }
     if p.disable_bitlocker {
         first_logon_cmds.push(format!(
             r#"        <SynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
@@ -371,11 +362,13 @@ pub fn generate_autounattend_xml(p: &UnattendedParams) -> String {
         order += 1;
     }
     if p.run_post_install_ps1 {
+        let raw_cmd = r#"powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Volume | Where-Object { $_.DriveLetter -and (Test-Path \"$($_.DriveLetter):\BootLoom-Apps\post-install.ps1\") } | ForEach-Object { & \"$($_.DriveLetter):\BootLoom-Apps\post-install.ps1\" }""#;
         first_logon_cmds.push(format!(
             r#"        <SynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
           <Order>{order}</Order>
-          <CommandLine>powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-Volume | Where-Object {{ Test-Path \"$($_.DriveLetter):\\BootLoom-Apps\\post-install.ps1\" }} | ForEach-Object {{ & \"$($_.DriveLetter):\\BootLoom-Apps\\post-install.ps1\" }}"</CommandLine>
-        </SynchronousCommand>"#
+          <CommandLine>{}</CommandLine>
+        </SynchronousCommand>"#,
+            xml_escape(raw_cmd)
         ));
     }
 
@@ -412,7 +405,8 @@ pub fn generate_autounattend_xml(p: &UnattendedParams) -> String {
         )
     };
 
-    let mut spec_components = String::new();
+        let mut spec_components = String::new();
+    let mut spec_order = 1;
     if !p.hostname.trim().is_empty() {
         spec_components.push_str(&format!(
             r#"
@@ -422,18 +416,34 @@ pub fn generate_autounattend_xml(p: &UnattendedParams) -> String {
             xml_escape(p.hostname.trim())
         ));
     }
+    let mut spec_cmds = Vec::new();
+    if p.win11_bypass_nro {
+        spec_cmds.push(format!(
+            r#"        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+          <Order>{spec_order}</Order>
+          <Path>reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>"#
+        ));
+        spec_order += 1;
+    }
     if p.disable_bitlocker {
-        spec_components.push_str(
+        spec_cmds.push(format!(
+            r#"        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+          <Order>{spec_order}</Order>
+          <Path>reg add HKLM\SYSTEM\CurrentControlSet\Control\BitLocker /v PreventDeviceEncryption /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>"#
+        ));
+    }
+    if !spec_cmds.is_empty() {
+        spec_components.push_str(&format!(
             r#"
     <component name="Microsoft-Windows-Deployment" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
       <RunSynchronous>
-        <RunSynchronousCommand wcm:action="add" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
-          <Order>1</Order>
-          <Path>reg add HKLM\SYSTEM\CurrentControlSet\Control\BitLocker /v PreventDeviceEncryption /t REG_DWORD /d 1 /f</Path>
-        </RunSynchronousCommand>
+{}
       </RunSynchronous>
     </component>"#,
-        );
+            spec_cmds.join("\n")
+        ));
     }
     let specialize_xml = if spec_components.is_empty() {
         String::new()
@@ -473,19 +483,17 @@ pub fn generate_ubuntu_autoinstall(p: &UnattendedParams) -> String {
     };
 
     let wifi_block = if let Some(ssid) = p.wifi_ssid.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let auth_line = match p.wifi_password.as_deref().filter(|s| !s.is_empty()) {
-            Some(psk) => format!("\n          password: {}", yaml_quote(psk)),
-            None => String::new(),
-        };
-        format!(
-            "\n  network:\n    version: 2\n    wifis:\n      wl0:\n        match:\n          name: \"wl*\"\n        dhcp4: true\n        access-points:\n          {}: {{{}\n          }}",
-            yaml_quote(ssid),
-            if auth_line.is_empty() {
-                String::new()
-            } else {
-                format!("\n            password: {}", yaml_quote(p.wifi_password.as_deref().unwrap_or("")))
-            }
-        )
+        match p.wifi_password.as_deref().filter(|s| !s.is_empty()) {
+            Some(psk) => format!(
+                "\n  network:\n    version: 2\n    wifis:\n      wl0:\n        match:\n          name: \"wl*\"\n        dhcp4: true\n        access-points:\n          {}:\n            password: {}",
+                yaml_quote(ssid),
+                yaml_quote(psk)
+            ),
+            None => format!(
+                "\n  network:\n    version: 2\n    wifis:\n      wl0:\n        match:\n          name: \"wl*\"\n        dhcp4: true\n        access-points:\n          {}: {{}}",
+                yaml_quote(ssid)
+            ),
+        }
     } else {
         String::new()
     };
@@ -493,7 +501,7 @@ pub fn generate_ubuntu_autoinstall(p: &UnattendedParams) -> String {
     let late_cmd = if p.run_post_install_ps1 {
         r#"
   late-commands:
-    - curtin in-target --target=/target -- sh -c 'mkdir -p /tmp/bl && for p in /dev/sd*1 /dev/nvme*p1; do mount "$p" /tmp/bl 2>/dev/null && [ -x /tmp/bl/BootLoom-Apps/setup.sh ] && sh /tmp/bl/BootLoom-Apps/setup.sh && break; umount /tmp/bl 2>/dev/null || true; done'"#
+    - curtin in-target --target=/target -- sh -c 'mkdir -p /tmp/bl && for p in /dev/sd*[0-9] /dev/nvme*p[0-9] /dev/mmcblk*p[0-9] /dev/vd*[0-9]; do [ -b "$p" ] || continue; if mount "$p" /tmp/bl 2>/dev/null; then if [ -f /tmp/bl/BootLoom-Apps/setup.sh ]; then sh /tmp/bl/BootLoom-Apps/setup.sh; umount /tmp/bl 2>/dev/null || true; break; fi; umount /tmp/bl 2>/dev/null || true; fi; done'"#
     } else {
         ""
     };
@@ -554,9 +562,16 @@ pub fn generate_kickstart_cfg(p: &UnattendedParams) -> String {
     if p.run_post_install_ps1 {
         post_lines.push(
             r#"mkdir -p /tmp/bl
-for p in /dev/sd*1 /dev/nvme*p1; do
-  mount "$p" /tmp/bl 2>/dev/null && [ -f /tmp/bl/BootLoom-Apps/setup.sh ] && sh /tmp/bl/BootLoom-Apps/setup.sh && break
-  umount /tmp/bl 2>/dev/null || true
+for p in /dev/sd*[0-9] /dev/nvme*p[0-9] /dev/mmcblk*p[0-9] /dev/vd*[0-9]; do
+  [ -b "$p" ] || continue
+  if mount "$p" /tmp/bl 2>/dev/null; then
+    if [ -f /tmp/bl/BootLoom-Apps/setup.sh ]; then
+      sh /tmp/bl/BootLoom-Apps/setup.sh
+      umount /tmp/bl 2>/dev/null || true
+      break
+    fi
+    umount /tmp/bl 2>/dev/null || true
+  fi
 done"#
                 .to_string(),
         );
@@ -599,10 +614,14 @@ pub fn write_unattended_to_usb(
     let filename = match kind {
         "windows" => "autounattend.xml",
         "ubuntu" => "user-data",
-        _ => "ks.cfg",
+        "kickstart" | "fedora" | "rhel" => "ks.cfg",
+        other => {
+            return Err(format!(
+                "Unknown unattended template kind '{other}' (expected windows, ubuntu, or kickstart)."
+            ));
+        }
     };
     let dest = ventoy_dir.join(filename);
-    std::fs::write(&dest, content).map_err(|e| e.to_string())?;
 
     if let Some(iso) = iso_rel_path.map(str::trim).filter(|s| !s.is_empty()) {
         let iso_norm = if iso.starts_with('/') {
@@ -611,13 +630,17 @@ pub fn write_unattended_to_usb(
             format!("/{iso}")
         };
         let tmpl_norm = format!("/ventoy/{filename}");
-        let mut cfg = crate::config::BootLoomConfig::load_from_drive(usb_root);
+        // Validate existing ventoy.json BEFORE overwriting the unattended script on disk
+        let mut cfg = crate::config::BootLoomConfig::try_load_from_drive(usb_root)?;
+        std::fs::write(&dest, content).map_err(|e| e.to_string())?;
         cfg.auto_install.retain(|e| e.image != iso_norm);
         cfg.auto_install.push(crate::config::AutoInstallEntry {
             image: iso_norm,
             template: vec![tmpl_norm],
         });
         cfg.save_to_drive(usb_root).map_err(|e| e.to_string())?;
+    } else {
+        std::fs::write(&dest, content).map_err(|e| e.to_string())?;
     }
 
     Ok(format!("Saved {filename} to {}", ventoy_dir.display()))

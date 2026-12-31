@@ -1,10 +1,37 @@
 #!/bin/bash
+set -o pipefail
 
 size=1024
 fstype=ext4
 label=casper-rw
 config=''
 outputfile=persistence.dat
+use_luks=0
+keyfile=""
+freeloop=""
+mapper_name=""
+tmpmnt=""
+created_output=0
+setup_done=0
+
+cleanup() {
+    set +e
+    if [ -n "$tmpmnt" ] && mountpoint -q "$tmpmnt" 2>/dev/null; then
+        umount "$tmpmnt" 2>/dev/null || true
+    fi
+    [ -n "$tmpmnt" ] && rm -rf "$tmpmnt" 2>/dev/null || true
+    if [ -n "$mapper_name" ] && [ -e "/dev/mapper/$mapper_name" ]; then
+        cryptsetup luksClose "$mapper_name" 2>/dev/null || true
+    fi
+    if [ -n "$freeloop" ]; then
+        losetup -d "$freeloop" 2>/dev/null || true
+    fi
+    [ -n "$keyfile" ] && rm -f "$keyfile" 2>/dev/null || true
+    if [ "$created_output" -eq 1 ] && [ "$setup_done" -ne 1 ] && [ -n "$outputfile" ] && [ -f "$outputfile" ]; then
+        rm -f "$outputfile" 2>/dev/null || true
+    fi
+}
+trap cleanup EXIT
 
 print_usage() {
     echo 'Usage:  sudo ./CreatePersistentImg.sh [ -s size ] [ -t fstype ] [ -l LABEL ] [ -c CFG ] [ -e ]'
@@ -14,18 +41,18 @@ print_usage() {
     echo '   -l label, default is casper-rw'
     echo '   -c configfile name inside the persistence file. File content is "/ union"'
     echo '   -o outputfile name, default is persistence.dat'
-    echo '   -e enable encryption, disabled by default (only few distros support this)'    
+    echo '   -e enable encryption, disabled by default (only few distros support this)'
     echo ''
 }
 
 print_err() {
-    echo ""
-    echo "$*"
-    echo ""
+    echo "" >&2
+    echo "$*" >&2
+    echo "" >&2
 }
 
 uid=$(id -u)
-if [ $uid -ne 0 ]; then
+if [ "$uid" -ne 0 ]; then
     print_err "Please use sudo or run the script as root."
     exit 1
 fi
@@ -47,9 +74,9 @@ while [ -n "$1" ]; do
         shift
         outputfile=$1
     elif [ "$1" = "-e" ]; then
-        read -s -p "Encryption passphrase: " passphrase
-        echo
+        use_luks=1
     elif [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
+        setup_done=1
         print_usage
         exit 0
     else
@@ -59,82 +86,88 @@ while [ -n "$1" ]; do
     shift
 done
 
-
-# check label
 if [ -z "$label" ]; then
-    echo "The label can NOT be empty."
+    print_err "The label can NOT be empty."
     exit 1
 fi
 
-# check size
-if echo $size | grep -q "^[0-9][0-9]*$"; then
+if echo "$size" | grep -q "^[0-9][0-9]*$"; then
     vtMinSize=1
-    if echo $fstype | grep -q '^xfs$'; then
+    if [ "$fstype" = "xfs" ]; then
         vtMinSize=16
     fi
-    
-    if [ $size -lt $vtMinSize ]; then
-        echo "size too small ($size)"
+    if [ "$size" -lt "$vtMinSize" ]; then
+        print_err "size too small ($size)"
         exit 1
-    fi    
+    fi
 else
-    echo "Invalid size $size"
+    print_err "Invalid size $size"
     exit 1
 fi
 
-
-# check file system type
-# nodiscard must be set for ext2/3/4
-# -K must be set for xfs 
-if echo $fstype | grep -q '^ext[234]$'; then
+if echo "$fstype" | grep -q '^ext[234]$'; then
     fsopt='-E nodiscard'
 elif [ "$fstype" = "xfs" ]; then
     fsopt='-K'
 else
-    echo "unsupported file system $fstype"
+    print_err "unsupported file system $fstype"
     exit 1
 fi
 
-if [ "$outputdir" != "persistence.dat" ]; then
-    mkdir -p "$(dirname "$outputfile")"
+if [ "$use_luks" -eq 1 ]; then
+    old_umask=$(umask)
+    umask 077
+    keyfile=$(mktemp /tmp/bl_pkey_XXXXXX)
+    if [ -t 0 ]; then
+        IFS= read -r -s -p "Encryption passphrase: " passphrase
+        echo
+        printf '%s' "$passphrase" > "$keyfile"
+        unset passphrase
+    else
+        cat > "$keyfile"
+    fi
+    umask "$old_umask"
+    if [ ! -s "$keyfile" ]; then
+        print_err "Empty encryption passphrase."
+        exit 1
+    fi
 fi
+
+mkdir -p "$(dirname "$outputfile")"
 
 # 00->ff avoid sparse file
-dd if=/dev/zero  bs=1M count=$size | tr '\000' '\377' > "$outputfile"
+created_output=1
+dd if=/dev/zero bs=1M count="$size" status=none | tr '\000' '\377' > "$outputfile" || exit 1
 sync
 
-freeloop=$(losetup -f)
+freeloop=$(losetup -f --show "$outputfile") || exit 1
+target_dev="$freeloop"
 
-losetup $freeloop "$outputfile"
-
-if [ ! -z "$passphrase" ]; then
-    printf "$passphrase" | cryptsetup -q --verbose luksFormat $freeloop -
-    printf "$passphrase" | cryptsetup -q --verbose luksOpen $freeloop persist_decrypted -
-    _freeloop=$freeloop
-    freeloop="/dev/mapper/persist_decrypted"
+if [ "$use_luks" -eq 1 ]; then
+    mapper_name="persist_decrypted_$$"
+    cryptsetup -q luksFormat --type luks2 --key-file "$keyfile" "$freeloop" || exit 1
+    cryptsetup -q luksOpen --key-file "$keyfile" "$freeloop" "$mapper_name" || exit 1
+    target_dev="/dev/mapper/$mapper_name"
 fi
 
-mkfs -t $fstype $fsopt -L $label $freeloop 
-
+mkfs -t "$fstype" $fsopt -L "$label" "$target_dev" || exit 1
 sync
 
 if [ -n "$config" ]; then
-    if [ -d ./persist_tmp_mnt ]; then
-        rm -rf ./persist_tmp_mnt
-    fi
-    
-    mkdir ./persist_tmp_mnt
-    if mount $freeloop ./persist_tmp_mnt; then
-        echo '/ union' > ./persist_tmp_mnt/$config
-        sync
-        umount ./persist_tmp_mnt
-    fi
-    rm -rf ./persist_tmp_mnt
+    tmpmnt=$(mktemp -d /tmp/bl_pmnt_XXXXXX)
+    mount "$target_dev" "$tmpmnt" || { print_err "Failed to mount persistence image to write $config"; exit 1; }
+    echo '/ union' > "$tmpmnt/$config" || { print_err "Failed to write $config inside persistence image"; exit 1; }
+    sync
+    umount "$tmpmnt" || exit 1
+    rmdir "$tmpmnt" || exit 1
+    tmpmnt=""
 fi
 
-if [ ! -z "$passphrase" ]; then
-    cryptsetup luksClose $freeloop
-    freeloop=$_freeloop
+if [ -n "$mapper_name" ]; then
+    cryptsetup luksClose "$mapper_name" || exit 1
+    mapper_name=""
 fi
 
-losetup -d $freeloop
+losetup -d "$freeloop" || exit 1
+freeloop=""
+setup_done=1

@@ -22,8 +22,13 @@ resources/installer/log.txt
 resources/installer/tool/*/log.txt
 Archive.zip
 
-# Local IDE / OS metadata
+# Local IDE / OS metadata / scratch
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+.impeccable/
+vulnclaw-output/
+*.vlnk.*
+bootloom-profile.*
+bootloom.yaml

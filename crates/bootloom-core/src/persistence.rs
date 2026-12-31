@@ -1,4 +1,5 @@
 use crate::downloader::validate_safe_filename;
+use crate::formatter::preflight_usb_file_write;
 use serde_json::{json, Value};
 #[cfg(target_os = "linux")]
 use std::io::Write;
@@ -23,12 +24,13 @@ pub fn create_persistence_file(
     fs_type: &str,
 ) -> Result<(), String> {
     let mkfs = validate_fs_type(fs_type)?;
+    let max_lbl = if mkfs == "mkfs.xfs" { 12 } else { 16 };
     let clean_label: String = {
         let s: String = label
             .trim()
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .take(16)
+            .take(max_lbl)
             .collect();
         if s.is_empty() { "casper-rw".to_string() } else { s }
     };
@@ -93,7 +95,7 @@ pub fn create_persistence_file(
                     err
                 });
             }
-            return Ok(());
+            Ok(())
         }
 
         #[cfg(target_os = "linux")]
@@ -116,21 +118,40 @@ pub fn create_persistence_file(
     }
 }
 
-fn check_fat32_4gb_limit(target_path: &Path, total_mb: u64) -> Result<(), String> {
-    if total_mb >= 4096 {
-        let probe = if target_path.exists() {
-            target_path.to_path_buf()
-        } else if let Some(p) = target_path.parent() {
-            p.to_path_buf()
-        } else {
-            return Ok(());
-        };
-        if let Some(fs) = crate::formatter::query_mount_fstype(&probe) {
+fn preflight_resize_dat(dat_path: &Path, delta_mb: i64) -> Result<(), String> {
+    let meta = std::fs::metadata(dat_path).map_err(|e| e.to_string())?;
+    if delta_mb < 0 {
+        let cur_mb = meta.len() / (1024 * 1024);
+        let reduce_mb = delta_mb.unsigned_abs();
+        if reduce_mb >= cur_mb {
+            return Err(format!(
+                "Cannot shrink by {reduce_mb} MB: {} is only {cur_mb} MB.",
+                dat_path.display()
+            ));
+        }
+        return Ok(());
+    }
+    if delta_mb == 0 {
+        return Ok(());
+    }
+    let add_bytes = (delta_mb as u64).saturating_mul(1024 * 1024);
+    let total_bytes = meta.len().saturating_add(add_bytes);
+    if total_bytes > crate::formatter::FAT32_MAX_FILE_BYTES {
+        if let Some(fs) = crate::formatter::query_mount_fstype(dat_path) {
             if fs.contains("vfat") || fs.contains("fat32") || fs.contains("msdos") {
                 return Err(format!(
-                    "Target USB filesystem is FAT32 ({fs}), which cannot store files >= 4096 MB (requested {total_mb} MB). Reduce size below 4096 MB or format the USB partition as exFAT/NTFS/ext4."
+                    "Target USB filesystem is FAT32 ({fs}), which cannot grow a file to {} MB (>= 4 GiB limit).",
+                    total_bytes / (1024 * 1024)
                 ));
             }
+        }
+    }
+    if let Some(avail) = crate::formatter::available_space_bytes(dat_path) {
+        if avail < add_bytes {
+            return Err(format!(
+                "Insufficient free space to extend by {delta_mb} MB ({} MB free).",
+                avail / (1024 * 1024)
+            ));
         }
     }
     Ok(())
@@ -185,7 +206,11 @@ where
     }
     let clean_name = validate_safe_filename(out_filename.trim().trim_start_matches('/'))
         .map_err(|e| e.to_string())?;
-    check_fat32_4gb_limit(usb_root, size_mb)?;
+    preflight_usb_file_write(
+        usb_root,
+        size_mb.saturating_mul(1024 * 1024),
+        &clean_name,
+    )?;
     let want_encrypted = passphrase.is_some_and(|p| !p.is_empty());
     let dest_path = usb_root.join(&clean_name);
     on_progress(12, &format!("Preparing {clean_name} ({size_mb} MB)..."));
@@ -206,7 +231,7 @@ where
             let mut args = vec![
                 "sh".to_string(),
                 "-c".to_string(),
-                "cd /tmp && exec bash \"$@\"".to_string(),
+                r#"set -e; SRC="$1"; shift; STG=$(mktemp -d /tmp/bl_pstage_XXXXXX); chmod 700 "$STG"; trap 'rm -rf "$STG"' EXIT; cp "$SRC" "$STG/CreatePersistentImg.sh"; chmod +x "$STG/CreatePersistentImg.sh"; cd "$STG" && bash "$STG/CreatePersistentImg.sh" "$@""#.to_string(),
                 "bootloom-persist".to_string(),
                 installer_script.to_string_lossy().into_owned(),
                 "-s".to_string(),
@@ -235,7 +260,7 @@ where
 
             if let Some(mut stdin) = child.stdin.take() {
                 stdin
-                    .write_all(format!("{pass}\n").as_bytes())
+                    .write_all(pass.as_bytes())
                     .map_err(|e| e.to_string())?;
             }
             let out = child.wait_with_output().map_err(|e| e.to_string())?;
@@ -277,8 +302,10 @@ where
         let vjson_path = ventoy_dir.join("ventoy.json");
 
         let mut root_val: Value = if vjson_path.exists() {
-            let txt = std::fs::read_to_string(&vjson_path).unwrap_or_default();
-            serde_json::from_str(&txt).unwrap_or_else(|_| json!({}))
+            let txt = std::fs::read_to_string(&vjson_path)
+                .map_err(|e| format!("Failed to read {}: {e}", vjson_path.display()))?;
+            serde_json::from_str(&txt)
+                .map_err(|e| format!("Invalid JSON in {} (refusing to overwrite): {e}", vjson_path.display()))?
         } else {
             json!({})
         };
@@ -299,7 +326,9 @@ where
         }));
 
         let pretty = serde_json::to_string_pretty(&root_val).map_err(|e| e.to_string())?;
-        std::fs::write(&vjson_path, pretty).map_err(|e| e.to_string())?;
+        let tmp_json = ventoy_dir.join(format!(".ventoy.json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp_json, pretty).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp_json, &vjson_path).map_err(|e| e.to_string())?;
     }
 
     on_progress(100, "Persistence ready");
@@ -318,6 +347,16 @@ pub fn extend_bootloom_persistence(
     dat_path: &Path,
     delta_mb: i64,
 ) -> Result<String, String> {
+    extend_bootloom_persistence_with_pass(extend_script, dat_path, delta_mb, None)
+}
+
+/// Extend (or shrink unencrypted ext2/3/4) an existing `.dat` persistence file, supporting LUKS2 containers when `passphrase` is provided.
+pub fn extend_bootloom_persistence_with_pass(
+    extend_script: &Path,
+    dat_path: &Path,
+    delta_mb: i64,
+    passphrase: Option<&str>,
+) -> Result<String, String> {
     if delta_mb == 0 {
         return Err("Specify a non-zero resize delta in MB.".to_string());
     }
@@ -327,12 +366,7 @@ pub fn extend_bootloom_persistence(
             dat_path.display()
         ));
     }
-    if delta_mb > 0 {
-        if let Ok(meta) = std::fs::metadata(dat_path) {
-            let new_mb = (meta.len() / (1024 * 1024)).saturating_add(delta_mb as u64);
-            check_fat32_4gb_limit(dat_path, new_mb)?;
-        }
-    }
+    preflight_resize_dat(dat_path, delta_mb)?;
 
     #[cfg(target_os = "linux")]
     {
@@ -345,16 +379,25 @@ pub fn extend_bootloom_persistence(
         let args = [
             "sh".to_string(),
             "-c".to_string(),
-            "cd /tmp && exec bash \"$@\"".to_string(),
+            r#"set -e; SRC="$1"; shift; STG=$(mktemp -d /tmp/bl_estage_XXXXXX); chmod 700 "$STG"; trap 'rm -rf "$STG"' EXIT; cp "$SRC" "$STG/ExtendPersistentImg.sh"; chmod +x "$STG/ExtendPersistentImg.sh"; cd "$STG" && bash "$STG/ExtendPersistentImg.sh" "$@""#.to_string(),
             "bootloom-extend".to_string(),
             extend_script.to_string_lossy().into_owned(),
             dat_path.to_string_lossy().into_owned(),
             delta_mb.to_string(),
         ];
-        let out = Command::new("pkexec")
+        let mut child = Command::new("pkexec")
             .args(&args)
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("Failed to invoke pkexec ExtendPersistentImg.sh: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Some(pass) = passphrase.filter(|p| !p.is_empty()) {
+                let _ = stdin.write_all(pass.as_bytes());
+            }
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
         if !out.status.success() {
             let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -370,7 +413,7 @@ pub fn extend_bootloom_persistence(
 
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (extend_script, delta_mb);
+        let _ = (extend_script, delta_mb, passphrase);
         Err("Resizing ext4/xfs persistence `.dat` containers requires a Linux host (`resize2fs`/`xfs_growfs`).".to_string())
     }
 }

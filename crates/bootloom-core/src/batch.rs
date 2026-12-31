@@ -1,3 +1,5 @@
+use crate::drives::list_removable_drives;
+use crate::formatter::{available_space_bytes, preflight_usb_file_write};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -37,20 +39,12 @@ where
     let mut results = Vec::new();
     let mut buf = vec![0u8; 4 * 1024 * 1024];
 
+    let fname_str = fname.to_string_lossy().into_owned();
     for dir in target_dirs {
-        if let Some(avail) = available_space_bytes(dir) {
-            if avail < file_sz {
-                results.push((
-                    dir.clone(),
-                    Err(format!(
-                        "Insufficient free space ({} MB free, need {} MB)",
-                        avail / (1024 * 1024),
-                        file_sz / (1024 * 1024)
-                    )),
-                ));
-                total_done += file_sz;
-                continue;
-            }
+        if let Err(reason) = preflight_usb_file_write(dir, file_sz, &fname_str) {
+            results.push((dir.clone(), Err(reason)));
+            total_done += file_sz;
+            continue;
         }
         let dst = dir.join(fname);
         let tmp = temp_part_path(&dst);
@@ -80,28 +74,43 @@ where
     Ok(results)
 }
 
-/// Copy an image or directory payload to multiple USB mount roots in parallel.
+/// Copy an image or directory payload to multiple USB mount roots in parallel with preflight & atomic staging.
 pub async fn batch_copy_to_targets(
     src_file: PathBuf,
     target_dirs: Vec<PathBuf>,
 ) -> Vec<(PathBuf, Result<(), String>)> {
+    let file_sz = std::fs::metadata(&src_file).map(|m| m.len()).unwrap_or(0);
     let mut handles = Vec::new();
     for dir in target_dirs {
         let src = src_file.clone();
         handles.push(tokio::spawn(async move {
-            let fname = src.file_name().unwrap_or_default();
-            let dest = Path::new(&dir).join(fname);
-            let res = tokio::fs::copy(&src, &dest)
-                .await
-                .map(|_| ())
-                .map_err(|e| e.to_string());
+            let fname = src.file_name().unwrap_or_default().to_owned();
+            let fname_str = fname.to_string_lossy().into_owned();
+            if let Err(reason) = preflight_usb_file_write(&dir, file_sz, &fname_str) {
+                return (dir, Err(reason));
+            }
+            let dest = dir.join(&fname);
+            let tmp = temp_part_path(&dest);
+            let res = match tokio::fs::copy(&src, &tmp).await {
+                Ok(_) => tokio::fs::rename(&tmp, &dest)
+                    .await
+                    .map_err(|e| {
+                        let _ = std::fs::remove_file(&tmp);
+                        e.to_string()
+                    }),
+                Err(e) => {
+                    let _ = std::fs::remove_file(&tmp);
+                    Err(e.to_string())
+                }
+            };
             (dir, res)
         }));
     }
     let mut results = Vec::new();
     for h in handles {
-        if let Ok(r) = h.await {
-            results.push(r);
+        match h.await {
+            Ok(r) => results.push(r),
+            Err(e) => results.push((PathBuf::new(), Err(format!("Batch task panicked: {e}")))),
         }
     }
     results
@@ -149,37 +158,11 @@ fn collect_clone_files(root: &Path, rel: &Path, out: &mut Vec<(PathBuf, PathBuf,
     }
 }
 
-fn available_space_bytes(mount: &Path) -> Option<u64> {
-    #[cfg(not(target_os = "windows"))]
-    {
-        let out = std::process::Command::new("df")
-            .args(["-kP"])
-            .arg(mount)
-            .output()
-            .ok()?;
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout);
-            if let Some(line) = text.lines().nth(1) {
-                let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() >= 4 {
-                    return cols[3].parse::<u64>().ok().map(|kb| kb.saturating_mul(1024));
-                }
-            }
-        }
-        None
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let q = mount.display().to_string().replace('\'', "''");
-        let ps = format!(
-            "$p = [System.IO.Path]::GetPathRoot('{q}'); [System.IO.DriveInfo]::new($p).AvailableFreeSpace"
-        );
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-Command", &ps])
-            .output()
-            .ok()?;
-        String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()
-    }
+fn normalize_mount_key(p: &Path) -> String {
+    fs::canonicalize(p)
+        .unwrap_or_else(|_| p.to_path_buf())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Master USB-to-USB cloner: copies all BootLoom ISOs, `ventoy/` configs/themes, `.dat` persistence files,
@@ -205,24 +188,43 @@ where
         return Err("Master USB contains no files to clone.".to_string());
     }
 
+    let mut seen_targets = std::collections::HashSet::new();
     let valid_targets: Vec<PathBuf> = target_mounts
         .iter()
-        .filter(|t| fs::canonicalize(t).ok().is_some_and(|c| c != canon_master && c.is_dir()))
-        .cloned()
+        .filter_map(|t| {
+            let c = fs::canonicalize(t).ok()?;
+            if c != canon_master && c.is_dir() && seen_targets.insert(c) {
+                Some(t.clone())
+            } else {
+                None
+            }
+        })
         .collect();
     if valid_targets.is_empty() {
         return Err("Select at least one different mounted target USB drive.".to_string());
     }
 
+    let detected_drives = list_removable_drives().unwrap_or_default();
     let per_target_bytes: u64 = files.iter().map(|(_, _, sz)| *sz).sum();
+    let max_single_file = files
+        .iter()
+        .max_by_key(|(_, _, sz)| *sz)
+        .map(|(_, rel, sz)| (rel.to_string_lossy().into_owned(), *sz))
+        .unwrap_or_else(|| (String::new(), 0));
     let grand_total = (per_target_bytes.saturating_mul(valid_targets.len() as u64)).max(1);
     let mut total_done: u64 = 0;
+    let mut actual_bytes_copied: u64 = 0;
     let mut files_copied: usize = 0;
     let mut targets_ok: usize = 0;
     let mut details = Vec::new();
     let mut buf = vec![0u8; 4 * 1024 * 1024];
 
     for target_root in &valid_targets {
+        if let Err(reason) = preflight_usb_file_write(target_root, max_single_file.1, &max_single_file.0) {
+            details.push((target_root.display().to_string(), format!("Failed: {reason}")));
+            total_done += per_target_bytes;
+            continue;
+        }
         if let Some(avail) = available_space_bytes(target_root) {
             if avail < per_target_bytes {
                 let need_mb = per_target_bytes / (1024 * 1024);
@@ -235,6 +237,11 @@ where
                 continue;
             }
         }
+        let target_key = normalize_mount_key(target_root);
+        let owned_drive = detected_drives
+            .iter()
+            .find(|d| d.mountpoints.iter().any(|m| normalize_mount_key(Path::new(m)) == target_key));
+        let missing_bootloader_warn = owned_drive.is_some_and(|d| !d.bootloom_installed);
         let mut target_err: Option<String> = None;
         for (src, rel, _) in &files {
             let dst = target_root.join(rel);
@@ -276,6 +283,7 @@ where
                     break;
                 }
                 total_done += n as u64;
+                actual_bytes_copied += n as u64;
                 let pct = ((total_done * 99) / grand_total).clamp(1, 99) as u8;
                 on_progress(
                     pct,
@@ -301,7 +309,12 @@ where
         match target_err {
             None => {
                 targets_ok += 1;
-                details.push((target_root.display().to_string(), "Cloned OK".to_string()));
+                let msg = if missing_bootloader_warn {
+                    "Cloned OK (WARNING: target USB lacks BootLoom VTOYEFI bootloader — install BootLoom to boot)".to_string()
+                } else {
+                    "Cloned OK".to_string()
+                };
+                details.push((target_root.display().to_string(), msg));
             }
             Some(e) => {
                 details.push((target_root.display().to_string(), format!("Failed: {e}")));
@@ -313,7 +326,7 @@ where
     Ok(CloneReport {
         targets_ok,
         files_copied,
-        bytes_copied: total_done,
+        bytes_copied: actual_bytes_copied,
         details,
     })
 }

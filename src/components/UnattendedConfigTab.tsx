@@ -92,7 +92,7 @@ export function UnattendedConfigTab({
         setVtoyWin11Nro(String(ctrlObj.VTOY_WIN11_BYPASS_NRO ?? "0") === "1");
       })
       .catch(() => {});
-  }, [usbRoot]);
+  }, [usbRoot, mode]);
 
   return (
     <div className="tab-container">

@@ -94,7 +94,10 @@ pub fn format_usb_single_partition(
                 return Err("ReFS formatting requires Windows native storage stack.".to_string());
             }
             FormatFs::Udf => {
-                if Path::new("/usr/bin/mkudffs").exists() || Path::new("/sbin/mkudffs").exists() {
+                if Path::new("/usr/bin/mkudffs").exists()
+                    || Path::new("/sbin/mkudffs").exists()
+                    || Path::new("/usr/sbin/mkudffs").exists()
+                {
                     "mkudffs"
                 } else {
                     "mkfs.udf"
@@ -229,28 +232,12 @@ $p = New-Partition -DiskNumber {phy_num} -UseMaximumSize -AssignDriveLetter; \
 Format-Volume -Partition $p -FileSystem {win_fs} -NewFileSystemLabel '{}' -Confirm:$false",
             safe_label.replace('\'', "''")
         );
-        let runner = format!(
-            "$p = Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile', '-Command', '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-            ps.replace('\'', "''")
-        );
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &runner])
-            .output()
-            .map_err(|e| format!("Windows format failed: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let detail = if !err.is_empty() { err } else { msg };
-            return Err(if detail.is_empty() {
-                format!("Elevated Windows format failed with exit status {}", out.status)
-            } else {
-                detail
-            });
-        }
-        return Ok(format!(
+        crate::drives::run_elevated_powershell(&ps, None)
+            .map_err(|e| format!("Elevated Windows format failed: {e}"))?;
+        Ok(format!(
             "Formatted {} ({style} + {win_fs}, label '{safe_label}')",
             binding.device_id
-        ));
+        ))
     }
 
     #[cfg(target_os = "macos")]
@@ -269,9 +256,10 @@ Format-Volume -Partition $p -FileSystem {win_fs} -NewFileSystemLabel '{}' -Confi
             PartitionScheme::Gpt => "GPTFormat",
         };
         let lbl_q = safe_label.replace('\'', "'\\''");
+        let reval = binding.macos_revalidation_shell();
         let shell_cmd = format!(
-            "diskutil info '{disk}' | grep -q 'Internal:.*No' && diskutil eraseDisk '{mac_fs}' '{lbl_q}' '{mac_scheme}' '{disk}'",
-            disk = binding.device_id
+            "{reval} && diskutil eraseDisk '{mac_fs}' '{lbl_q}' '{mac_scheme}' '{disk}'",
+            disk = binding.device_id.replace('\'', "'\\''")
         );
         let apple_script = format!(
             "do shell script \"{}\" with administrator privileges",
@@ -315,20 +303,30 @@ fn detect_mount_fstype(mount_path: &Path) -> String {
     {
         if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
             let needle = mount_path.to_string_lossy();
-            let mut best = ("", "");
+            let mut best: (String, String) = (String::new(), String::new());
             for line in mounts.lines() {
                 let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 3 && needle.starts_with(parts[1]) && parts[1].len() >= best.0.len()
-                {
-                    best = (parts[1], parts[2]);
+                if parts.len() >= 3 {
+                    let mp = parts[1].replace("\\040", " ");
+                    let matches_boundary = needle == mp.as_str()
+                        || mp == "/"
+                        || needle.starts_with(&format!("{mp}/"));
+                    if matches_boundary && mp.len() >= best.0.len() {
+                        best = (mp, parts[2].to_string());
+                    }
                 }
             }
             if !best.1.is_empty() {
-                return best.1.to_string();
+                return best.1;
             }
         }
     }
-    let _ = mount_path;
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Some(fs) = query_mount_fstype(mount_path) {
+            return fs;
+        }
+    }
     "unknown".to_string()
 }
 
@@ -481,7 +479,7 @@ pub fn build_fixed_vhd_footer(payload_size_bytes: u64) -> [u8; 512] {
             let c2 = cth / h2;
             (spt2, h2, c2)
         } else {
-            (spt, h, cth / h)
+            (spt, h, (cth / h).max(1))
         }
     };
     f[56..58].copy_from_slice(&(cylinders as u16).to_be_bytes());
@@ -684,7 +682,8 @@ try {{ \
   $wim = $src; \
   if ($src.ToLower().EndsWith('.iso')) {{ \
     $mountedIso = Mount-DiskImage -ImagePath $src -PassThru; \
-    $dl = ($mountedIso | Get-Volume).DriveLetter; \
+    $dl = ($mountedIso | Get-Volume | Where-Object {{ $_.DriveLetter }} | Select-Object -First 1).DriveLetter; \
+    if (-not $dl) {{ throw 'Mounted ISO drive letter not found' }}; \
     $candWim = \"$($dl):\\sources\\install.wim\"; \
     $candEsd = \"$($dl):\\sources\\install.esd\"; \
     if (Test-Path $candWim) {{ $wim = $candWim }} elseif (Test-Path $candEsd) {{ $wim = $candEsd }} else {{ throw 'No sources\\install.wim or install.esd in ISO' }}; \
@@ -705,24 +704,8 @@ try {{ \
   if ($mountedIso) {{ Dismount-DiskImage -ImagePath $src -ErrorAction SilentlyContinue }}; \
 }}"
         );
-        let runner = format!(
-            "$p = Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile', '-Command', '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-            ps.replace('\'', "''")
-        );
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &runner])
-            .output()
-            .map_err(|e| format!("Failed to invoke Windows To Go deployer: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let detail = if !err.is_empty() { err } else { msg };
-            return Err(if detail.is_empty() {
-                format!("Windows To Go deployment failed with status {}", out.status)
-            } else {
-                detail
-            });
-        }
+        crate::drives::run_elevated_powershell(&ps, None)
+            .map_err(|e| format!("Windows To Go deployment failed: {e}"))?;
         Ok(format!(
             "Deployed Windows To Go (Index {idx}, NTFS+EFI GPT) onto {}",
             binding.device_id
@@ -792,6 +775,89 @@ pub fn query_mount_fstype(mount_path: &Path) -> Option<String> {
     }
 }
 
+pub const FAT32_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024 - 1;
+
+fn existing_probe_path(path: &Path) -> Option<&Path> {
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if p.exists() {
+            return Some(p);
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+/// Inspect available free bytes on the filesystem containing `mount` (or its nearest existing ancestor).
+pub fn available_space_bytes(mount: &Path) -> Option<u64> {
+    let probe = existing_probe_path(mount)?;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let out = Command::new("df")
+            .args(["-kP"])
+            .arg(probe)
+            .output()
+            .ok()?;
+        if out.status.success() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(line) = text.lines().nth(1) {
+                let cols: Vec<&str> = line.split_whitespace().collect();
+                if cols.len() >= 4 {
+                    return cols[3].parse::<u64>().ok().map(|kb| kb.saturating_mul(1024));
+                }
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let q = probe.display().to_string().replace('\'', "''");
+        let ps = format!(
+            "$p = [System.IO.Path]::GetPathRoot('{q}'); [System.IO.DriveInfo]::new($p).AvailableFreeSpace"
+        );
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &ps])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()
+    }
+}
+
+/// Preflight-check that `target_dir` supports a single file of `planned_bytes` (FAT32 <4 GiB limit + free space).
+pub fn preflight_usb_file_write(
+    target_dir: &Path,
+    planned_bytes: u64,
+    item_label: &str,
+) -> Result<(), String> {
+    let Some(probe) = existing_probe_path(target_dir) else {
+        return Ok(());
+    };
+    if planned_bytes > FAT32_MAX_FILE_BYTES {
+        if let Some(fs) = query_mount_fstype(probe) {
+            if fs.contains("vfat") || fs.contains("fat32") || fs.contains("msdos") {
+                let gb = planned_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                return Err(format!(
+                    "Target filesystem at {} is FAT32 ({fs}), which cannot store '{item_label}' ({gb:.2} GiB >= 4 GiB limit). Format the USB drive as exFAT, NTFS, or ext4.",
+                    probe.display()
+                ));
+            }
+        }
+    }
+    if planned_bytes > 0 {
+        if let Some(avail) = available_space_bytes(probe) {
+            if avail < planned_bytes {
+                return Err(format!(
+                    "Insufficient free space on {} for '{item_label}': {:.1} MB free, {:.1} MB required.",
+                    probe.display(),
+                    avail as f64 / (1024.0 * 1024.0),
+                    planned_bytes as f64 / (1024.0 * 1024.0)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Enumerate Windows editions `(index, name)` inside a Windows ISO (`sources\install.wim|esd`) or WIM/ESD file.
 pub fn inspect_wim_editions(iso_or_wim: &Path) -> Result<Vec<(u32, String)>, String> {
     if !iso_or_wim.is_file() {
@@ -836,7 +902,7 @@ try {{ \
                 }
             }
         }
-        return Ok(editions);
+        Ok(editions)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -886,6 +952,10 @@ mod tests {
         assert!(validate_safe_removable_target("/dev/sdb", &safe).is_ok());
         assert!(validate_safe_removable_target("/dev/nvme0n1", &safe).is_err());
         assert!(validate_safe_removable_target("", &safe).is_err());
+
+        let tmp = std::env::temp_dir();
+        assert!(preflight_usb_file_write(&tmp, 1024, "tiny.iso").is_ok());
+        assert!(preflight_usb_file_write(&tmp, u64::MAX / 2, "huge.iso").is_err());
     }
 
     #[test]

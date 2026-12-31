@@ -130,7 +130,7 @@ pub fn install_qemu_native() -> Result<String, String> {
             let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
             return Err(if !err.is_empty() { err } else { msg });
         }
-        return Ok("QEMU installed via winget".to_string());
+        Ok("QEMU installed via winget".to_string())
     }
 
     #[cfg(target_os = "linux")]
@@ -194,6 +194,34 @@ pub fn launch_qemu_test(target: &str, memory_mb: u32, use_accel: bool) -> Result
         use_accel,
         use_uefi: true,
     })
+}
+
+fn spawn_and_verify_qemu(mut cmd: Command, desc: &str) -> Result<Child, String> {
+    use std::process::Stdio;
+    let log_path = std::env::temp_dir().join(format!("bootloom_qemu_{}.log", std::process::id()));
+    let _ = std::fs::remove_file(&log_path);
+    if let Ok(log_file) = std::fs::File::create(&log_path) {
+        cmd.stderr(Stdio::from(log_file));
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch QEMU ({desc}): {e}"))?;
+
+    // Briefly verify QEMU did not crash immediately on launch (e.g. X11/Wayland auth or disk ACL)
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            let err_txt = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&log_path);
+            let trimmed = err_txt.trim();
+            Err(if !trimmed.is_empty() {
+                format!("QEMU exited early ({status}): {trimmed}")
+            } else {
+                format!("QEMU exited early with status {status}")
+            })
+        }
+        _ => Ok(child),
+    }
 }
 
 pub fn launch_qemu_with_options(opts: &QemuLaunchOptions) -> Result<Child, String> {
@@ -262,14 +290,37 @@ pub fn launch_qemu_with_options(opts: &QemuLaunchOptions) -> Result<Child, Strin
         }
         pk_args.push(qemu_bin.to_string_lossy().into_owned());
         pk_args.extend(args);
-        return Command::new("pkexec")
-            .args(&pk_args)
-            .spawn()
-            .map_err(|e| format!("Failed to launch QEMU via pkexec: {e}"));
+        let mut cmd = Command::new("pkexec");
+        cmd.args(&pk_args);
+        return spawn_and_verify_qemu(cmd, "pkexec");
     }
 
-    Command::new(&qemu_bin)
-        .args(&args)
-        .spawn()
-        .map_err(|e| format!("Failed to launch QEMU ({}): {e}", qemu_bin.display()))
+    #[cfg(target_os = "windows")]
+    if is_raw_block {
+        let exe_q = qemu_bin.display().to_string().replace('\'', "''");
+        let ps_args: String = args
+            .iter()
+            .map(|a| {
+                let escaped = a.replace('"', "\\\"");
+                let wrapped = if escaped.chars().any(|c| c.is_whitespace()) || escaped.is_empty() {
+                    format!("\"{escaped}\"")
+                } else {
+                    escaped
+                };
+                format!("'{}'", wrapped.replace('\'', "''"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let runner = format!(
+            "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath '{exe_q}' -ArgumentList @({ps_args}) -Verb RunAs -Wait -PassThru -ErrorAction Stop; if ($null -eq $p -or $null -eq $p.ExitCode) {{ exit 1 }}; exit $p.ExitCode"
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-Command", &runner]);
+        return spawn_and_verify_qemu(cmd, "elevated QEMU");
+    }
+
+    let mut cmd = Command::new(&qemu_bin);
+    cmd.args(&args);
+    let label = qemu_bin.display().to_string();
+    spawn_and_verify_qemu(cmd, &label)
 }

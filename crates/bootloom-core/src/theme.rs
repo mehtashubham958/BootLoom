@@ -90,14 +90,14 @@ pub fn apply_bootloom_theme_bundle(
     }
     std::fs::write(dest_theme_dir.join("theme.txt"), theme_txt).map_err(|e| e.to_string())?;
 
-    let mut current = BootLoomConfig::load_from_drive(usb_root);
+    let mut current = BootLoomConfig::try_load_from_drive(usb_root)?;
     if current.theme.is_none() {
         current.theme = Some(serde_json::json!({
             "file": "/ventoy/theme/theme.txt",
             "display_mode": "GUI",
             "gfxmode": "1024x768"
         }));
-        let _ = current.save_to_drive(usb_root);
+        current.save_to_drive(usb_root).map_err(|e| e.to_string())?;
     }
 
     Ok(format!(

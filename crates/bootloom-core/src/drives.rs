@@ -126,22 +126,26 @@ if [ "$LIVE_TRAN" != "usb" ] && [ "$LIVE_RM" != "1" ] && [ "$LIVE_HOT" != "1" ];
   echo "Post-elevation block: $REAL_DISK is not removable USB media (tran=$LIVE_TRAN rm=$LIVE_RM)" >&2
   exit 1
 fi
-for MNT in $(lsblk -ln -o MOUNTPOINT "$REAL_DISK" 2>/dev/null); do
+while IFS= read -r MNT; do
+  [ -n "$MNT" ] || continue
   case "$MNT" in
+    /var/run/media/*) ;;
     /|/boot|/boot/*|/home|/home/*|/usr|/usr/*|/var|/var/*|/etc|/etc/*|/efi|/efi/*)
       echo "Post-elevation block: $REAL_DISK mounts protected OS path $MNT" >&2
       exit 1
       ;;
   esac
-done
+done <<EOF_BL_MNTS
+$(lsblk -ln -o MOUNTPOINT "$REAL_DISK" 2>/dev/null || true)
+EOF_BL_MNTS
 LIVE_SIZE=$(lsblk -bdn -o SIZE "$REAL_DISK" 2>/dev/null | tr -d '[:space:]' || true)
 [ "$LIVE_SIZE" = "$BOOTLOOM_EXPECT_SIZE" ] || { echo "Post-elevation size mismatch ($LIVE_SIZE != $BOOTLOOM_EXPECT_SIZE)" >&2; exit 1; }
 if [ -n "$BOOTLOOM_EXPECT_SERIAL" ]; then
-  LIVE_SER=$(lsblk -dn -o SERIAL "$REAL_DISK" 2>/dev/null | xargs || true)
+  LIVE_SER=$(lsblk -dn -o SERIAL "$REAL_DISK" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)
   [ "$LIVE_SER" = "$BOOTLOOM_EXPECT_SERIAL" ] || { echo "Post-elevation serial mismatch" >&2; exit 1; }
 fi
 if [ -n "$BOOTLOOM_EXPECT_WWN" ]; then
-  LIVE_WWN=$(lsblk -dn -o WWN "$REAL_DISK" 2>/dev/null | xargs || true)
+  LIVE_WWN=$(lsblk -dn -o WWN "$REAL_DISK" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)
   [ "$LIVE_WWN" = "$BOOTLOOM_EXPECT_WWN" ] || { echo "Post-elevation WWN mismatch" >&2; exit 1; }
 fi
 "#
@@ -150,21 +154,103 @@ fi
     /// Windows PowerShell verification guard run inside elevated PowerShell before touching disk.
     pub fn windows_revalidation_ps(&self, phy_num: u32) -> String {
         let ser_check = if !self.expected_serial.is_empty() {
-            format!(
-                " -and ($d.SerialNumber -eq '{}' -or $d.UniqueId -eq '{}')",
-                self.expected_serial.replace('\'', "''"),
-                self.expected_serial.replace('\'', "''")
-            )
+            let sq = self.expected_serial.replace('\'', "''");
+            format!(" -or (\"$($d.SerialNumber)\".Trim() -ne '{sq}' -and \"$($d.UniqueId)\".Trim() -ne '{sq}')")
         } else {
             String::new()
         };
         format!(
             "$d = Get-Disk -Number {phy_num} -ErrorAction Stop; \
-if ($d.BusType -ne 'USB' -or $d.IsSystem -or $d.IsBoot -or $d.Size -ne {}{} ) {{ \
+if ($d.BusType -ne 'USB' -or $d.IsSystem -or $d.IsBoot -or ($d.Size -ne {}){ser_check}) {{ \
 throw \"Post-elevation hardware identity mismatch on PhysicalDrive{phy_num}\" }};",
-            self.expected_size_bytes, ser_check
+            self.expected_size_bytes
         )
     }
+
+    /// macOS shell verification guard run inside elevated `osascript` before touching disk.
+    /// Accepts either `Internal: No` or `Device Location: External` and verifies exact byte size.
+    pub fn macos_revalidation_shell(&self) -> String {
+        let disk_q = self.device_id.replace('\'', "'\\''");
+        let expect_size = self.expected_size_bytes;
+        format!(
+            "INFO=$(diskutil info '{disk_q}') || exit 1; \
+printf '%s\\n' \"$INFO\" | grep -Eq 'Internal:[[:space:]]*No|Device Location:[[:space:]]*External' || {{ echo 'Post-elevation block: not external media' >&2; exit 1; }}; \
+LIVE_SIZE=$(printf '%s\\n' \"$INFO\" | awk -F'[()]' '/Disk Size:/ {{split($2,a,\" \"); print a[1]; exit}}'); \
+[ \"$LIVE_SIZE\" = '{expect_size}' ] || {{ echo 'Post-elevation block: disk size mismatch' >&2; exit 1; }}"
+        )
+    }
+}
+
+/// Encode a PowerShell script as UTF-16LE Base64 for `-EncodedCommand` (immune to quote stripping & expansion).
+#[cfg(target_os = "windows")]
+pub fn encode_ps_utf16le_base64(script: &str) -> String {
+    const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for u in script.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TBL[((n >> 18) & 63) as usize] as char);
+        out.push(TBL[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TBL[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TBL[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+/// Run an elevated PowerShell script via `-Verb RunAs -EncodedCommand`, capturing errors across UAC boundary.
+#[cfg(target_os = "windows")]
+pub fn run_elevated_powershell(
+    script: &str,
+    working_dir: Option<&std::path::Path>,
+) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let err_log = std::env::temp_dir().join(format!("bootloom_ps_{}_{seq}.err", std::process::id()));
+    let _ = std::fs::remove_file(&err_log);
+    let err_log_q = err_log.display().to_string().replace('\'', "''");
+    let wrapped = format!(
+        "$ErrorActionPreference = 'Stop';\n\
+try {{\n{script}\n}} catch {{\n\
+  try {{ [IO.File]::WriteAllText('{err_log_q}', $_.Exception.Message) }} catch {{}}\n\
+  exit 1\n\
+}}"
+    );
+    let encoded = encode_ps_utf16le_base64(&wrapped);
+    let wd_part = match working_dir {
+        Some(wd) => format!(" -WorkingDirectory '{}'", wd.display().to_string().replace('\'', "''")),
+        None => String::new(),
+    };
+    let runner = format!(
+        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath 'powershell'{wd_part} -ArgumentList '-NoProfile', '-EncodedCommand', '{encoded}' -Verb RunAs -Wait -PassThru -ErrorAction Stop; if ($null -eq $p -or $null -eq $p.ExitCode) {{ exit 1 }}; exit $p.ExitCode"
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &runner])
+        .output()
+        .map_err(|e| format!("Failed to invoke elevated PowerShell: {e}"))?;
+    let logged_err = std::fs::read_to_string(&err_log).unwrap_or_default();
+    let _ = std::fs::remove_file(&err_log);
+    if !out.status.success() {
+        let log_trim = logged_err.trim();
+        if !log_trim.is_empty() {
+            return Err(log_trim.to_string());
+        }
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let detail = if !err.is_empty() { err } else { msg };
+        return Err(if detail.is_empty() {
+            format!("Elevated Windows command failed with exit status {}", out.status)
+        } else {
+            detail
+        });
+    }
+    Ok(())
 }
 
 /// Capture and bind hardware identity (`major:minor`, `by-id`, size, serial, WWN) before elevation.
@@ -443,7 +529,7 @@ fn list_macos_drives() -> Result<Vec<DriveInfo>, DriveError> {
                 let dtext = String::from_utf8_lossy(&df_out.stdout);
                 for dl in dtext.lines().skip(1) {
                     if let Some(dev_col) = dl.split_whitespace().next() {
-                        if dev_col.starts_with(&id) {
+                        if dev_col == id || dev_col.starts_with(&format!("{id}s")) {
                             if let Some(idx) = dl.find(" /Volumes/") {
                                 mountpoints.push(dl[idx + 1..].trim().to_string());
                             }

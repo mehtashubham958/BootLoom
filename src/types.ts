@@ -7,6 +7,9 @@ export interface DriveInfo {
   size_bytes: number;
   transport: string;
   mountpoints: string[];
+  is_removable?: boolean;
+  serial?: string | null;
+  wwn?: string | null;
   bootloom_installed?: boolean;
   bootloom_version?: string | null;
 }
@@ -19,6 +22,7 @@ export interface IsoEntry {
   filename: string;
   description: string;
   url: string;
+  sha256_url?: string | null;
   size_hint_gb: number;
 }
 
@@ -29,6 +33,24 @@ export interface DownloadProgress {
   speed_mbps: number;
   verified?: boolean | null;
   trust?: "gpg_and_checksum_verified" | "checksum_only_unsigned" | "unverified" | null;
+  phase?: string | null;
+}
+
+export function detectCategoryFromFilename(name: string): IsoEntry["category"] {
+  const low = name.toLowerCase();
+  if (low.includes("win") || low.includes("hbcd") || low.endsWith(".wim")) return "windows";
+  if (low.includes("bsd") || low.includes("opnsense") || low.includes("pfsense")) return "bsd";
+  if (
+    low.includes("gparted") ||
+    low.includes("clonezilla") ||
+    low.includes("rescue") ||
+    low.includes("shred") ||
+    low.includes("memtest") ||
+    low.includes("finnix")
+  ) {
+    return "rescue";
+  }
+  return "linux";
 }
 
 export interface AppCatalogEntry {

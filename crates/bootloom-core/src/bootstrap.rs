@@ -622,6 +622,22 @@ pub async fn search_live_packages(
     }
 }
 
+fn sanitize_pkg_id(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 128 || s.starts_with('-') {
+        return None;
+    }
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '@' | ':' | '/' | '-')) {
+        Some(s.to_string())
+    } else {
+        None
+    }
+}
+
+fn ps_single_quote_escape(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
 /// Generate a Windows PowerShell post-install script using selected catalog apps or raw winget IDs.
 pub fn generate_windows_bootstrap(apps: &[String]) -> String {
     generate_windows_bootstrap_targeted(apps, &[], "")
@@ -643,18 +659,23 @@ pub fn generate_windows_bootstrap_targeted(
     for id in apps {
         if let Some(entry) = catalog.iter().find(|e| e.id == *id) {
             if let Some(wg) = &entry.winget_id {
-                out.push_str(&format!(
-                    "Write-Host 'Installing {}...'\nwinget install --id {} -e --silent --accept-package-agreements --accept-source-agreements\n",
-                    entry.name, wg
-                ));
+                if let Some(safe_id) = sanitize_pkg_id(wg) {
+                    out.push_str(&format!(
+                        "Write-Host 'Installing {}...'\nwinget install --id '{}' -e --silent --accept-package-agreements --accept-source-agreements\n",
+                        ps_single_quote_escape(&entry.name),
+                        ps_single_quote_escape(&safe_id)
+                    ));
+                }
             }
         }
     }
     for pkg in live_pkgs.iter().filter(|p| p.source == "winget") {
-        out.push_str(&format!(
-            "winget install --id {} -e --silent --accept-package-agreements --accept-source-agreements\n",
-            pkg.id
-        ));
+        if let Some(safe_id) = sanitize_pkg_id(&pkg.id) {
+            out.push_str(&format!(
+                "winget install --id '{}' -e --silent --accept-package-agreements --accept-source-agreements\n",
+                ps_single_quote_escape(&safe_id)
+            ));
+        }
     }
     let trimmed = extra_cmds.trim();
     if !trimmed.is_empty() {
@@ -702,12 +723,15 @@ pub fn generate_linux_bootstrap_targeted(
     }
 
     for pkg in live_pkgs {
+        let Some(safe_id) = sanitize_pkg_id(&pkg.id) else {
+            continue;
+        };
         match pkg.source.as_str() {
-            "pacman" => pacman_pkgs.push(pkg.id.clone()),
-            "aur" => aur_pkgs.push(pkg.id.clone()),
-            "apt" => apt_pkgs.push(pkg.id.clone()),
-            "dnf" => dnf_pkgs.push(pkg.id.clone()),
-            "flatpak" => flatpak_pkgs.push(pkg.id.clone()),
+            "pacman" => pacman_pkgs.push(safe_id),
+            "aur" => aur_pkgs.push(safe_id),
+            "apt" => apt_pkgs.push(safe_id),
+            "dnf" => dnf_pkgs.push(safe_id),
+            "flatpak" => flatpak_pkgs.push(safe_id),
             _ => {}
         }
     }

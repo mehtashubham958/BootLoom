@@ -4,15 +4,16 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import iconUrl from "../src-tauri/icons/icon.png";
 import { useI18n } from "./i18n";
-import type {
-  AppCatalogEntry,
-  BootLoomProfile,
-  DownloadProgress,
-  DriveInfo,
-  IsoEntry,
-  IsoUpdateCandidate,
-  SelectedLivePkg,
-  TabId,
+import {
+  detectCategoryFromFilename,
+  type AppCatalogEntry,
+  type BootLoomProfile,
+  type DownloadProgress,
+  type DriveInfo,
+  type IsoEntry,
+  type IsoUpdateCandidate,
+  type SelectedLivePkg,
+  type TabId,
 } from "./types";
 import { AppModals } from "./components/AppModals";
 import { CatalogTab } from "./components/CatalogTab";
@@ -22,23 +23,6 @@ import { PostInstallAppsTab } from "./components/PostInstallAppsTab";
 import { SysadminToolsTab } from "./components/SysadminToolsTab";
 import { UnattendedConfigTab } from "./components/UnattendedConfigTab";
 import { UsbWorkspaceTab } from "./components/UsbWorkspaceTab";
-
-function detectCategoryFromFilename(name: string): IsoEntry["category"] {
-  const low = name.toLowerCase();
-  if (low.includes("win") || low.includes("hbcd") || low.endsWith(".wim")) return "windows";
-  if (low.includes("bsd") || low.includes("opnsense") || low.includes("pfsense")) return "bsd";
-  if (
-    low.includes("gparted") ||
-    low.includes("clonezilla") ||
-    low.includes("rescue") ||
-    low.includes("shred") ||
-    low.includes("memtest") ||
-    low.includes("finnix")
-  ) {
-    return "rescue";
-  }
-  return "linux";
-}
 
 export function App() {
   const { t } = useI18n();
@@ -140,7 +124,12 @@ export function App() {
       .catch(() => {});
 
     const unlistenIso = listen<DownloadProgress>("iso-progress", (e) => {
-      const { downloaded_bytes, total_bytes, speed_mbps, verified, trust } = e.payload;
+      const { downloaded_bytes, total_bytes, speed_mbps, verified, trust, phase } = e.payload;
+      if (phase) {
+        setTaskPct(97);
+        setStatusMsg(phase);
+        return;
+      }
       if (verified !== null && verified !== undefined) {
         if (trust === "gpg_and_checksum_verified") {
           lastTrustSummaryRef.current = "GPG Signature + SHA-256 Verified";
@@ -244,10 +233,15 @@ export function App() {
 
   useEffect(() => {
     const usbRoot = selectedDrive?.mountpoints[0];
-    if (!usbRoot) return;
+    if (!usbRoot) {
+      setOutdatedIsos([]);
+      return;
+    }
+    let cancelled = false;
     const runWatchdog = (notifyUser: boolean) => {
       invoke<IsoUpdateCandidate[]>("check_outdated_iso_pairs", { usbRoot })
         .then((updates) => {
+          if (cancelled) return;
           setOutdatedIsos(updates);
           if (updates.length > 0) {
             setStatusMsg(`Watchdog: ${updates.length} ISO update(s) available for your USB drive`);
@@ -262,7 +256,10 @@ export function App() {
     };
     runWatchdog(false);
     const timer = setInterval(() => runWatchdog(true), 30 * 60 * 1000);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [selectedDrive?.mountpoints[0]]);
 
   const anyTaskActive = isBusy || isPackingDrivers || isInstallingQemu || isCreatingPersist || isCreatingVault || isIndeterminate;
@@ -305,6 +302,12 @@ export function App() {
       setTaskPct(100);
       const badge = lastTrustSummaryRef.current ? ` — ${lastTrustSummaryRef.current}` : "";
       setStatusMsg(`Copied to USB: ${path}${badge}`);
+      void refreshDrives();
+      if (usbMount) {
+        invoke<IsoUpdateCandidate[]>("check_outdated_iso_pairs", { usbRoot: usbMount })
+          .then(setOutdatedIsos)
+          .catch(() => {});
+      }
     } catch (e) {
       setIsIndeterminate(false);
       setTaskPct(0);

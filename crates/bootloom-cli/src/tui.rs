@@ -11,7 +11,7 @@ use bootloom_core::{
     compute_file_hashes, create_bootloom_persistence_with_progress, create_luks_vault_with_progress,
     create_vlnk_shortcut, curated_app_catalog, curated_catalog_effective, deploy_windows_to_go,
     download_catalog_iso_verified, export_diag_bundle, export_profile_to_usb,
-    extend_bootloom_persistence, find_core_resources_dir, find_outdated_iso_pairs,
+    extend_bootloom_persistence_with_pass, find_core_resources_dir, find_outdated_iso_pairs,
     format_usb_single_partition, generate_autounattend_xml, generate_kickstart_cfg,
     generate_linux_bootstrap_targeted, generate_ubuntu_autoinstall,
     generate_windows_bootstrap_targeted, index_offline_vault, inspect_wim_editions,
@@ -27,7 +27,7 @@ use bootloom_core::{
 };
 use crossterm::{
     cursor,
-    event::{self, Event, KeyCode, KeyEventKind},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,
     terminal::{self, ClearType},
 };
@@ -214,6 +214,7 @@ pub async fn run_tui() {
     let host_diag = collect_live_host_diag();
 
     let mut netboot_dir_override: Option<String> = None;
+    let mut cached_fstype: (String, String) = (String::new(), "unmounted".to_string());
     let mut status = String::from(
         "Ready — [1-6/Tab] views  [↑↓] select  [Enter] run guided action  [h] Host/MOK  [q] quit",
     );
@@ -267,6 +268,7 @@ pub async fn run_tui() {
                     status = msg;
                     if refresh_drives {
                         drives = list_removable_drives().unwrap_or_default();
+                        cached_fstype.0.clear();
                         if selected_drive_idx >= drives.len() {
                             selected_drive_idx = 0;
                         }
@@ -344,10 +346,17 @@ pub async fn run_tui() {
         let target_line = sel_drive
             .as_ref()
             .map(|d| {
-                let fs_tag = sel_mount
-                    .as_deref()
-                    .and_then(|m| query_mount_fstype(&PathBuf::from(m)))
-                    .unwrap_or_else(|| "unmounted".to_string());
+                let fs_tag = match sel_mount.as_deref() {
+                    Some(m) => {
+                        if cached_fstype.0 != m {
+                            let fs = query_mount_fstype(&PathBuf::from(m))
+                                .unwrap_or_else(|| "unknown".to_string());
+                            cached_fstype = (m.to_string(), fs);
+                        }
+                        cached_fstype.1.clone()
+                    }
+                    None => "unmounted".to_string(),
+                };
                 let bl_badge = if d.bootloom_installed {
                     format!(
                         "{EMERALD}BootLoom {}{RESET}",
@@ -514,8 +523,23 @@ pub async fn run_tui() {
         }
 
         // Priority 3: Global & Tab Keybindings
+        if ke.modifiers.contains(KeyModifiers::CONTROL) && matches!(ke.code, KeyCode::Char('c') | KeyCode::Char('C')) {
+            if active_task.is_some() {
+                status_ok = false;
+                status = "Background task is running — wait for completion before exiting.".into();
+                continue;
+            }
+            break;
+        }
         match ke.code {
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => break,
+            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => {
+                if active_task.is_some() {
+                    status_ok = false;
+                    status = "Background task is running — wait for completion before quitting.".into();
+                } else {
+                    break;
+                }
+            }
             KeyCode::Tab | KeyCode::Right => tab = (tab + 1) % 6,
             KeyCode::Left | KeyCode::BackTab => tab = tab.checked_sub(1).unwrap_or(5),
             KeyCode::Char('1') => tab = 0,
@@ -774,11 +798,16 @@ pub async fn run_tui() {
                             tokio::spawn(async move {
                                 let tx_p = tx.clone();
                                 let res = download_catalog_iso_verified(&iso.id, &base, None, None, move |p| {
+                                    let msg = if let Some(ph) = p.phase {
+                                        ph
+                                    } else {
+                                        format!("{} ({:.1} MB/s)", iso.filename, p.speed_mbps)
+                                    };
                                     let pct = (p.downloaded_bytes * 99)
                                         .checked_div(p.total_bytes)
                                         .map(|v| v.clamp(1, 99) as u8)
                                         .unwrap_or(50);
-                                    let _ = tx_p.send(BgMsg::Progress(pct, format!("{} ({:.1} MB/s)", iso.filename, p.speed_mbps)));
+                                    let _ = tx_p.send(BgMsg::Progress(pct, msg));
                                 })
                                 .await;
                                 let _ = tx.send(match res {
@@ -1211,6 +1240,7 @@ fn open_config_wizard(
                 fields: vec![
                     WizardField::text("dat", "Path to existing .dat file", def),
                     WizardField::text("delta", "Size change MB (+1024 grow / -512 shrink)", "1024"),
+                    WizardField::secret("pass", "LUKS2 Passphrase (optional, if .dat is encrypted)", ""),
                 ],
                 step: 0,
             });
@@ -1225,8 +1255,13 @@ fn open_config_wizard(
                     WizardField::secret("pass", "Local Password (optional)", ""),
                     WizardField::text("host", "Hostname (optional)", ""),
                     WizardField::select("tz", "Timezone", vec!["UTC".into(), "Asia/Kolkata".into(), "America/New_York".into(), "Europe/London".into(), "Europe/Berlin".into(), "Asia/Tokyo".into()]),
-                    WizardField::select("bypass_hw", "Windows 11 Bypass TPM/RAM/SecureBoot", vec!["yes".into(), "no".into()]),
-                    WizardField::select("bypass_nro", "Windows 11 Local Account / Debloat / NoBitLocker", vec!["yes".into(), "no".into()]),
+                    WizardField::text("wifi_ssid", "Wi-Fi SSID (optional)", ""),
+                    WizardField::secret("wifi_pass", "Wi-Fi Password (optional)", ""),
+                    WizardField::select("bypass_hw", "Windows 11 Bypass TPM/RAM/SecureBoot", vec!["no".into(), "yes".into()]),
+                    WizardField::select("bypass_nro", "Windows 11 Bypass Online MS Account (OOBE/NRO)", vec!["no".into(), "yes".into()]),
+                    WizardField::select("disable_bitlocker", "Disable BitLocker Auto-Encryption", vec!["no".into(), "yes".into()]),
+                    WizardField::select("debloat", "Disable Telemetry, Bloat & OneDrive Setup", vec!["no".into(), "yes".into()]),
+                    WizardField::select("postinstall", "Run /BootLoom-Apps Post-Install on First Boot", vec!["no".into(), "yes".into()]),
                     WizardField::select("action", "Save to USB /ventoy/ or Preview only", vec!["save-to-usb".into(), "preview-only".into()]),
                     WizardField::select("iso", "Link to USB ISO (optional)", isos),
                 ],
@@ -1734,26 +1769,34 @@ fn dispatch_wizard_submit(
         WizardKind::ResizePersistence => {
             let dat = PathBuf::from(wiz.value_of("dat"));
             let delta: i64 = wiz.value_of("delta").parse().unwrap_or(0);
+            let pass = wiz.value_of("pass");
             let script = find_core_resources_dir().map(|r| r.join("installer").join("ExtendPersistentImg.sh")).unwrap_or_else(|| PathBuf::from("resources/installer/ExtendPersistentImg.sh"));
-            match extend_bootloom_persistence(&script, &dat, delta) {
-                Ok(msg) => { *status_ok = true; *status = msg; }
-                Err(e) => { *status_ok = false; *status = e; }
-            }
+            let tx = bg_tx.clone();
+            *active_task = Some((20, format!("Resizing {} by {delta} MB...", dat.display())));
+            tokio::task::spawn_blocking(move || {
+                let res = extend_bootloom_persistence_with_pass(&script, &dat, delta, (!pass.is_empty()).then_some(pass.as_str()));
+                let _ = tx.send(match res {
+                    Ok(msg) => BgMsg::Finished { ok: true, msg, refresh_drives: false },
+                    Err(e) => BgMsg::Finished { ok: false, msg: e, refresh_drives: false },
+                });
+            });
         }
         WizardKind::UnattendedWizard => {
             let kind = wiz.value_of("kind");
+            let ssid = wiz.value_of("wifi_ssid");
+            let wpass = wiz.value_of("wifi_pass");
             let params = UnattendedParams {
                 username: wiz.value_of("user"),
                 password: wiz.value_of("pass"),
                 hostname: wiz.value_of("host"),
                 timezone: wiz.value_of("tz"),
-                wifi_ssid: None,
-                wifi_password: None,
+                wifi_ssid: (!ssid.trim().is_empty()).then_some(ssid),
+                wifi_password: (!wpass.is_empty()).then_some(wpass),
                 win11_bypass_tpm_ram_sb: wiz.value_of("bypass_hw") == "yes",
                 win11_bypass_nro: wiz.value_of("bypass_nro") == "yes",
-                disable_bitlocker: wiz.value_of("bypass_nro") == "yes",
-                disable_telemetry_bloat: wiz.value_of("bypass_nro") == "yes",
-                run_post_install_ps1: false,
+                disable_bitlocker: wiz.value_of("disable_bitlocker") == "yes",
+                disable_telemetry_bloat: wiz.value_of("debloat") == "yes",
+                run_post_install_ps1: wiz.value_of("postinstall") == "yes",
             };
             let content = match kind.as_str() {
                 "windows" => generate_autounattend_xml(&params),
@@ -1876,26 +1919,42 @@ fn dispatch_wizard_submit(
                 });
             });
         }
-        WizardKind::VaultCacheAdd => if let Some(m) = sel_mount {
-            match add_artifact_to_offline_vault(&PathBuf::from(wiz.value_of("src")), &PathBuf::from(m)) {
-                Ok(msg) => { *status_ok = true; *status = msg; }
-                Err(e) => { *status_ok = false; *status = e; }
+        WizardKind::VaultCacheAdd => {
+            if let Some(m) = sel_mount {
+                let src = PathBuf::from(wiz.value_of("src"));
+                let root = PathBuf::from(m);
+                let tx = bg_tx.clone();
+                *active_task = Some((25, "Copying artifact to BootLoom-Vault...".into()));
+                tokio::task::spawn_blocking(move || {
+                    let res = add_artifact_to_offline_vault(&src, &root);
+                    let _ = tx.send(match res {
+                        Ok(msg) => BgMsg::Finished { ok: true, msg, refresh_drives: false },
+                        Err(e) => BgMsg::Finished { ok: false, msg: e, refresh_drives: false },
+                    });
+                });
+            } else {
+                *status_ok = false;
+                *status = "Mount or select a USB drive first.".into();
             }
-        },
+        }
         WizardKind::GuidedRescue => {
             let mode = wiz.value_of("mode");
             let target = wiz.value_of("target");
             let secret = wiz.value_of("secret");
             let mnt = wiz.value_of("mount");
-            let res = match mode.as_str() {
-                "bitlocker" => unlock_bitlocker_linux(&target, &secret, &mnt),
-                "luks" => unlock_luks_linux(&target, "bootloom_rescue", &mnt, &secret),
-                _ => reset_windows_password_linux(&target, &secret),
-            };
-            match res {
-                Ok(msg) => { *status_ok = true; *status = msg; }
-                Err(e) => { *status_ok = false; *status = e; }
-            }
+            let tx = bg_tx.clone();
+            *active_task = Some((25, format!("Running rescue ({mode})...")));
+            tokio::task::spawn_blocking(move || {
+                let res = match mode.as_str() {
+                    "bitlocker" => unlock_bitlocker_linux(&target, &secret, &mnt),
+                    "luks" => unlock_luks_linux(&target, "bootloom_rescue", &mnt, &secret),
+                    _ => reset_windows_password_linux(&target, &secret),
+                };
+                let _ = tx.send(match res {
+                    Ok(msg) => BgMsg::Finished { ok: true, msg, refresh_drives: false },
+                    Err(e) => BgMsg::Finished { ok: false, msg: e, refresh_drives: false },
+                });
+            });
         }
         WizardKind::NetbootDir => {
             let dir = wiz.value_of("dir").trim().to_string();

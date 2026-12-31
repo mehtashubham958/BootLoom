@@ -58,9 +58,10 @@ pub use drives::{
     DiskPartitionInfo, DriveError, DriveInfo, VerifiedDeviceBinding,
 };
 pub use formatter::{
-    backup_source_to_image, build_fixed_vhd_footer, deploy_windows_to_go,
-    format_usb_single_partition, inspect_wim_editions, query_mount_fstype, sanitize_volume_label,
-    validate_safe_removable_target, validate_uefi_boot_media, FormatFs, PartitionScheme,
+    available_space_bytes, backup_source_to_image, build_fixed_vhd_footer, deploy_windows_to_go,
+    format_usb_single_partition, inspect_wim_editions, preflight_usb_file_write,
+    query_mount_fstype, sanitize_volume_label, validate_safe_removable_target,
+    validate_uefi_boot_media, FAT32_MAX_FILE_BYTES, FormatFs, PartitionScheme,
     UefiMediaCheckReport,
 };
 pub use installer::{
@@ -76,7 +77,7 @@ pub use offline_cache::{
 };
 pub use persistence::{
     create_bootloom_persistence, create_bootloom_persistence_with_progress,
-    create_persistence_file, extend_bootloom_persistence,
+    create_persistence_file, extend_bootloom_persistence, extend_bootloom_persistence_with_pass,
 };
 pub use profile::{export_profile_to_usb, provision_profile_on_usb, BootLoomProfile};
 pub use qemu::{

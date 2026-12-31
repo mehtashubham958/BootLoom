@@ -159,20 +159,30 @@ where
 
         let mut offset = 0u64;
         let mut word_offset: u64 = 0;
+        let mut rem_bytes: usize = 0;
         while offset < *expected_len {
-            let to_read = ((*expected_len - offset) as usize).min(BUF_BYTES);
-            let n = f.read(&mut buf[..to_read]).map_err(|e| format!("USB read error: {e}"))?;
+            let max_chunk = ((*expected_len - offset) as usize).min(BUF_BYTES - rem_bytes);
+            let n = f
+                .read(&mut buf[rem_bytes..rem_bytes + max_chunk])
+                .map_err(|e| format!("USB read error: {e}"))?;
             if n == 0 {
                 mismatched_bytes += *expected_len - offset;
                 break;
             }
-            for (i, slot) in buf[..n].as_chunks::<8>().0.iter().enumerate() {
+            let avail = rem_bytes + n;
+            let (chunks, tail) = buf[..avail].as_chunks::<8>();
+            for (i, slot) in chunks.iter().enumerate() {
                 let expected = pattern_word(salt, *cidx, word_offset + i as u64).to_le_bytes();
                 if *slot != expected {
                     mismatched_bytes += 8;
                 }
             }
-            word_offset += (n / 8) as u64;
+            word_offset += chunks.len() as u64;
+            let tail_len = tail.len();
+            if tail_len > 0 {
+                buf.copy_within(avail - tail_len..avail, 0);
+            }
+            rem_bytes = tail_len;
             offset += n as u64;
             read_total += n as u64;
 
@@ -207,9 +217,13 @@ where
             "PASS: Verified {target_mb} MB cleanly — Write {write_mbps:.1} MB/s, Read {read_mbps:.1} MB/s (0 errors)"
         )
     } else {
+        let corr = if mismatched_bytes > 0 && mismatched_bytes < 1024 * 1024 {
+            format!("{} KB", mismatched_bytes.div_ceil(1024))
+        } else {
+            format!("{} MB", mismatched_bytes / (1024 * 1024))
+        };
         format!(
-            "FAIL (Fake/Defective Flash Detected): {} MB corrupted or wrapped out of {target_mb} MB!",
-            mismatched_bytes / (1024 * 1024)
+            "FAIL (Fake/Defective Flash Detected): {corr} corrupted or wrapped out of {target_mb} MB!"
         )
     };
 

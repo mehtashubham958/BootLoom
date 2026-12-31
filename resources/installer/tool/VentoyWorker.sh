@@ -21,7 +21,7 @@ print_usage() {
 }
 
 
-SECUREBOOT="YES"
+SECUREBOOT=""
 VTNEW_LABEL='Ventoy'
 RESERVE_SIZE_MB=0
 while [ -n "$1" ]; do
@@ -75,6 +75,10 @@ done
 if [ -z "$MODE" ]; then
     print_usage
     exit 1
+fi
+
+if [ "$MODE" = "install" ] && [ -z "$SECUREBOOT" ]; then
+    SECUREBOOT="YES"
 fi
 
 if ! [ -b "$DISK" ]; then

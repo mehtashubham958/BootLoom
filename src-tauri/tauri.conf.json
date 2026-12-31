@@ -32,7 +32,6 @@
     "resources": {
       "../resources/theme/*": "resources/theme/",
       "../resources/installer/ventoy/*": "resources/installer/ventoy/",
-      "../resources/installer/plugin/ventoy/*": "resources/installer/plugin/ventoy/",
       "../resources/installer/tool/ENROLL_THIS_KEY_IN_MOKMANAGER.cer": "resources/installer/tool/ENROLL_THIS_KEY_IN_MOKMANAGER.cer"
     }
   }

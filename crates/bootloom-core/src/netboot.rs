@@ -122,6 +122,33 @@ pub fn resolve_contained_file(root_dir: &Path, raw_req_path: &str) -> Result<Pat
     Ok(canon_target)
 }
 
+fn is_allowed_netboot_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower == "bootloom-vault.img" {
+        return false;
+    }
+    lower.ends_with(".iso")
+        || lower.ends_with(".img")
+        || lower.ends_with(".wim")
+        || lower.ends_with(".vhd")
+        || lower.ends_with(".vhdx")
+        || lower.ends_with(".efi")
+        || lower == "ipxe.krn"
+        || lower == "wimboot"
+        || lower == "boot.ipxe"
+}
+
+fn resolve_contained_bootable_file(root_dir: &Path, raw_req_path: &str) -> Result<PathBuf, &'static str> {
+    let p = resolve_contained_file(root_dir, raw_req_path)?;
+    if !is_allowed_netboot_file(&p) {
+        return Err("Forbidden file type for LAN netboot");
+    }
+    Ok(p)
+}
+
 fn list_bootable_files(dir: &Path) -> Vec<String> {
     let mut isos = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -134,7 +161,7 @@ fn list_bootable_files(dir: &Path) -> Vec<String> {
                 continue;
             }
             if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with('.') {
+                if name.starts_with('.') || name.eq_ignore_ascii_case("bootloom-vault.img") {
                     continue;
                 }
                 let lower = name.to_lowercase();
@@ -229,6 +256,18 @@ pub fn parse_http_byte_range(header: &str, total_len: u64) -> Result<Option<(u64
 fn build_ipxe_menu(dir: &Path, port: u16, host_hdr: Option<&str>) -> String {
     let isos = list_bootable_files(dir);
     let base_url = match host_hdr.and_then(sanitize_host_header) {
+        Some(h) if h.starts_with('[') => {
+            if let Some(after) = h.split_once("]:").map(|(_, p)| p) {
+                if !after.is_empty() {
+                    format!("http://{h}")
+                } else {
+                    format!("http://{}{port}", h)
+                }
+            } else {
+                format!("http://{h}:{port}")
+            }
+        }
+        Some(h) if h.matches(':').count() > 1 => format!("http://[{h}]:{port}"),
         Some(h) if h.contains(':') => format!("http://{h}"),
         Some(h) => format!("http://{h}:{port}"),
         None => format!("http://${{next-server}}:{port}"),
@@ -451,13 +490,13 @@ pub async fn serve_netboot_with_assets(
                     } else {
                         let clean_leaf = path.trim_start_matches('/');
                         let resolved = if matches!(clean_leaf, "ipxe.krn" | "ipxe.efi" | "wimboot") {
-                            resolve_contained_file(&dir, path).or_else(|_| {
+                            resolve_contained_bootable_file(&dir, path).or_else(|_| {
                                 adir.as_deref()
                                     .ok_or("Not found")
                                     .and_then(|base| resolve_contained_file(base, clean_leaf))
                             })
                         } else {
-                            resolve_contained_file(&dir, path)
+                            resolve_contained_bootable_file(&dir, path)
                         };
                         let resolved = match resolved {
                             Ok(p) => p,
@@ -524,11 +563,28 @@ enum TftpSource {
 
 async fn wait_tftp_ack(sess: &UdpSocket, expected_block: u16) -> bool {
     let mut ack_buf = [0u8; 64];
-    match tokio::time::timeout(TFTP_ACK_TIMEOUT, sess.recv(&mut ack_buf)).await {
-        Ok(Ok(n)) if n >= 4 && ack_buf[0] == 0 && ack_buf[1] == 4 => {
-            u16::from_be_bytes([ack_buf[2], ack_buf[3]]) == expected_block
+    let deadline = tokio::time::Instant::now() + TFTP_ACK_TIMEOUT;
+    loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
         }
-        _ => false,
+        let rem = deadline - now;
+        match tokio::time::timeout(rem, sess.recv(&mut ack_buf)).await {
+            Ok(Ok(n)) if n >= 4 && ack_buf[0] == 0 && ack_buf[1] == 4 => {
+                let blk = u16::from_be_bytes([ack_buf[2], ack_buf[3]]);
+                if blk == expected_block {
+                    return true;
+                }
+                // Ignore stale/duplicate ACKs and keep waiting within the timeout window
+            }
+            Ok(Ok(n)) if n >= 4 && ack_buf[0] == 0 && ack_buf[1] == 5 => {
+                // TFTP ERROR packet — fail fast instead of spinning until timeout
+                return false;
+            }
+            Ok(Ok(_)) => continue,
+            _ => return false,
+        }
     }
 }
 
@@ -542,6 +598,7 @@ pub async fn serve_tftp_with_logs(
     mut shutdown: oneshot::Receiver<()>,
 ) {
     let mut rx_buf = [0u8; 1024];
+    let mut consecutive_errs: u32 = 0;
     let sem = Arc::new(Semaphore::new(MAX_TFTP_SESSIONS));
     emit_log(
         &log_tx,
@@ -557,18 +614,32 @@ pub async fn serve_tftp_with_logs(
                 break;
             }
             res = socket.recv_from(&mut rx_buf) => {
-                let Ok((n, peer)) = res else {
-                    break;
+                let (n, peer) = match res {
+                    Ok(v) => {
+                        consecutive_errs = 0;
+                        v
+                    }
+                    Err(e) => {
+                        consecutive_errs += 1;
+                        if consecutive_errs >= 16 || matches!(e.raw_os_error(), Some(9 | 88)) {
+                            emit_log(&log_tx, format!("[TFTP] Fatal socket error: {e}"));
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        continue;
+                    }
                 };
                 if n < 4 || rx_buf[0] != 0 || rx_buf[1] != 1 {
                     continue;
                 }
-                let fields: Vec<String> = rx_buf[2..n]
+                let mut fields: Vec<String> = rx_buf[2..n]
                     .split(|b| *b == 0)
-                    .filter(|s| !s.is_empty())
                     .map(|s| String::from_utf8_lossy(s).into_owned())
                     .collect();
-                let Some(req_file) = fields.first() else {
+                while fields.last().is_some_and(|s| s.is_empty()) {
+                    fields.pop();
+                }
+                let Some(req_file) = fields.first().filter(|s| !s.is_empty()) else {
                     continue;
                 };
 
@@ -598,7 +669,7 @@ pub async fn serve_tftp_with_logs(
                     Some(TftpSource::Memory(
                         build_ipxe_menu(&iso_dir, http_port, None).into_bytes(),
                     ))
-                } else if let Ok(contained) = resolve_contained_file(&iso_dir, &clean_req) {
+                } else if let Ok(contained) = resolve_contained_bootable_file(&iso_dir, &clean_req) {
                     std::fs::metadata(&contained)
                         .ok()
                         .map(|m| TftpSource::StreamFile { path: contained, len: m.len() })

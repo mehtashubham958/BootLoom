@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import brandLogoUrl from "../assets/brand-logo.png";
 import { useI18n } from "../i18n";
-import type { DriveInfo, IsoEntry, TabId } from "../types";
+import { detectCategoryFromFilename, type DriveInfo, type IsoEntry, type TabId } from "../types";
 import {
   IconBolt,
   IconDisc,
@@ -153,7 +153,7 @@ export function UsbWorkspaceTab({
                       id: fullPath,
                       name,
                       version: "Local",
-                      category: "linux",
+                      category: detectCategoryFromFilename(name),
                       filename: name,
                       description: fullPath,
                       url: fullPath,
@@ -242,9 +242,7 @@ export function UsbWorkspaceTab({
             disabled={!selectedDrive || isBusy}
             onClick={() => {
               if (!selectedDrive) return;
-              if (selectedDrive.bootloom_installed) {
-                setNonDestructiveInstall(true);
-              }
+              setNonDestructiveInstall(Boolean(selectedDrive.bootloom_installed));
               setShowInstallModal(true);
             }}
           >
@@ -434,7 +432,11 @@ export function UsbWorkspaceTab({
             style={{ width: "100%" }}
             disabled={isPackingDrivers}
             onClick={async () => {
-              const targetRoot = selectedDrive?.mountpoints[0] || "/tmp";
+              const targetRoot = selectedDrive?.mountpoints[0];
+              if (!targetRoot) {
+                setStatusMsg("Mount or select a USB drive before packing host drivers.");
+                return;
+              }
               setIsPackingDrivers(true);
               setStatusMsg(`Packing host firmware to ${targetRoot}/BootLoom-Drivers...`);
               try {

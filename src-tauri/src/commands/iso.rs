@@ -1,8 +1,8 @@
 use crate::commands::emit_progress;
 use bootloom_core::{
     compute_file_hashes, curated_catalog_effective, download_catalog_iso_verified,
-    find_outdated_iso_pairs, refresh_catalog_from_feed, validate_safe_filename, FileHashes,
-    IsoEntry, IsoUpdateCandidate, VerificationOutcome,
+    find_outdated_iso_pairs, preflight_usb_file_write, refresh_catalog_from_feed,
+    validate_safe_filename, FileHashes, IsoEntry, IsoUpdateCandidate, VerificationOutcome,
 };
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter};
@@ -236,8 +236,9 @@ pub async fn copy_local_iso(app: AppHandle, src_path: String, dest_dir: String) 
         .and_then(|s| s.to_str())
         .ok_or_else(|| "Invalid source file path".to_string())?;
     let safe_name = validate_safe_filename(fname).map_err(|e| e.to_string())?;
-    let dest = PathBuf::from(&dest_dir).join(&safe_name);
-    emit_progress(&app, 1, "Opening ISO file...");
+    let dest_dir_pb = PathBuf::from(&dest_dir);
+    let dest = dest_dir_pb.join(&safe_name);
+    emit_progress(&app, 1, "Checking USB capacity & opening ISO file...");
     let app_bg = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
         use std::io::{Read, Write};
@@ -246,13 +247,14 @@ pub async fn copy_local_iso(app: AppHandle, src_path: String, dest_dir: String) 
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Dir error: {e}"))?;
         }
+        let mut reader =
+            std::fs::File::open(&src).map_err(|e| format!("Failed to open source ISO: {e}"))?;
+        let total_bytes = reader.metadata().map(|m| m.len()).unwrap_or(0);
+        preflight_usb_file_write(&dest_dir_pb, total_bytes, &safe_name)?;
         let part = dest
             .parent()
             .unwrap()
             .join(format!(".{safe_name}.bootloom.part.{}", std::process::id()));
-        let mut reader =
-            std::fs::File::open(&src).map_err(|e| format!("Failed to open source ISO: {e}"))?;
-        let total_bytes = reader.metadata().map(|m| m.len()).unwrap_or(0);
         let mut writer = std::io::BufWriter::with_capacity(
             4 * 1024 * 1024,
             std::fs::File::create(&part).map_err(|e| format!("Failed to create USB file: {e}"))?,
@@ -364,11 +366,11 @@ pub async fn update_usb_iso(
     .await
     {
         Ok(res) => {
-            if safe_old != entry.filename {
-                let old_path = root.join(&safe_old);
-                if old_path.is_file() {
-                    let _ = std::fs::remove_file(&old_path);
-                }
+            let old_path = root.join(&safe_old);
+            let old_canon = std::fs::canonicalize(&old_path).unwrap_or_else(|_| old_path.clone());
+            let new_canon = std::fs::canonicalize(&res.dest_path).unwrap_or_else(|_| res.dest_path.clone());
+            if old_canon != new_canon && old_path.is_file() {
+                let _ = std::fs::remove_file(&old_path);
             }
             let badge = match res.verification {
                 VerificationOutcome::GpgAndChecksumVerified => " [GPG + SHA-256 verified]",

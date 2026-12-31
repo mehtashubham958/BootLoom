@@ -26,35 +26,46 @@ if [ "$LIVE_TRAN" != "usb" ] && [ "$LIVE_RM" != "1" ] && [ "$LIVE_HOT" != "1" ];
     echo "Post-elevation block: $REAL_DISK is not removable USB media" >&2
     exit 1
 fi
-for MNT in $(lsblk -ln -o MOUNTPOINT "$REAL_DISK" 2>/dev/null); do
+while IFS= read -r MNT; do
+    [ -n "$MNT" ] || continue
     case "$MNT" in
+        /var/run/media/*) ;;
         /|/boot|/boot/*|/home|/home/*|/usr|/usr/*|/var|/var/*|/etc|/etc/*|/efi|/efi/*)
             echo "Post-elevation block: $REAL_DISK mounts protected OS path $MNT" >&2
             exit 1
             ;;
     esac
-done
+done <<EOF_BL_MNTS
+$(lsblk -ln -o MOUNTPOINT "$REAL_DISK" 2>/dev/null || true)
+EOF_BL_MNTS
 LIVE_SIZE=$(lsblk -bdn -o SIZE "$REAL_DISK" 2>/dev/null | tr -d '[:space:]' || true)
 [ "$LIVE_SIZE" = "${BOOTLOOM_EXPECT_SIZE:-}" ] || { echo "Post-elevation size mismatch ($LIVE_SIZE != ${BOOTLOOM_EXPECT_SIZE:-})" >&2; exit 1; }
 if [ -n "${BOOTLOOM_EXPECT_SERIAL:-}" ]; then
-    LIVE_SER=$(lsblk -dn -o SERIAL "$REAL_DISK" 2>/dev/null | xargs || true)
+    LIVE_SER=$(lsblk -dn -o SERIAL "$REAL_DISK" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)
     [ "$LIVE_SER" = "$BOOTLOOM_EXPECT_SERIAL" ] || { echo "Post-elevation serial mismatch" >&2; exit 1; }
 fi
 if [ -n "${BOOTLOOM_EXPECT_WWN:-}" ]; then
-    LIVE_WWN=$(lsblk -dn -o WWN "$REAL_DISK" 2>/dev/null | xargs || true)
+    LIVE_WWN=$(lsblk -dn -o WWN "$REAL_DISK" 2>/dev/null | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' || true)
     [ "$LIVE_WWN" = "$BOOTLOOM_EXPECT_WWN" ] || { echo "Post-elevation WWN mismatch" >&2; exit 1; }
 fi
 DISK="$REAL_DISK"
 
-TMP_STAGE="/tmp/bootloom_inst_$$"
-rm -rf "$TMP_STAGE"
-mkdir -p "$TMP_STAGE"
+TMP_STAGE=$(mktemp -d /tmp/bootloom_inst_XXXXXX)
+TEMP_MNT=""
+cleanup_inst() {
+    set +e
+    if [ -n "$TEMP_MNT" ]; then
+        umount "$TEMP_MNT" 2>/dev/null || true
+        rmdir "$TEMP_MNT" 2>/dev/null || true
+    fi
+    [ -n "$TMP_STAGE" ] && rm -rf "$TMP_STAGE" 2>/dev/null || true
+}
+trap cleanup_inst EXIT
 chmod 700 "$TMP_STAGE"
 cp -a "$INSTALLER_DIR/." "$TMP_STAGE/"
 chmod -R u+rwX "$TMP_STAGE" 2>/dev/null || true
 rm -f "$TMP_STAGE/log.txt"
 INSTALLER_DIR="$TMP_STAGE"
-trap '[ -n "$TMP_STAGE" ] && rm -rf "$TMP_STAGE"' EXIT
 
 cd "$INSTALLER_DIR"
 
@@ -83,8 +94,7 @@ if [ -b "$PART" ]; then
     if [ -n "$EXISTING_MNT" ]; then
         MNT="$EXISTING_MNT"
     else
-        TEMP_MNT="/tmp/bootloom_mnt_$$"
-        mkdir -p "$TEMP_MNT"
+        TEMP_MNT=$(mktemp -d /tmp/bootloom_mnt_XXXXXX)
         mount "$PART" "$TEMP_MNT"
         MNT="$TEMP_MNT"
     fi
@@ -117,5 +127,6 @@ EOF
     if [ -n "$TEMP_MNT" ]; then
         umount "$TEMP_MNT"
         rmdir "$TEMP_MNT"
+        TEMP_MNT=""
     fi
 fi

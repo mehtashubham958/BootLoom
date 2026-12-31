@@ -155,6 +155,8 @@ pub fn export_profile_to_usb(usb_root: &Path, mut profile: BootLoomProfile) -> R
                     let lower = fname.to_lowercase();
                     if (lower.ends_with(".iso") || lower.ends_with(".img"))
                         && !lower.ends_with("-cidata.iso")
+                        && lower != "bootloom-vault.img"
+                        && lower != "bootloom-diag.iso"
                     {
                         if let Some(cat) = catalog.iter().find(|c| {
                             c.filename == fname
@@ -286,5 +288,16 @@ mod tests {
         assert_eq!(parsed.iso_ids, vec!["gparted-live", "arch-linux"]);
         assert_eq!(parsed.linux_pm, "pacman");
         assert_eq!(parsed.live_pkgs.len(), 1);
+
+        let dir = std::env::temp_dir().join(format!("bootloom_prof_vault_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bootloom-vault.img"), b"luks").unwrap();
+        std::fs::write(dir.join("bootloom-diag.iso"), b"iso").unwrap();
+        std::fs::write(dir.join("custom-linux.iso"), b"iso").unwrap();
+        let _ = export_profile_to_usb(&dir, parsed).unwrap();
+        let reloaded = BootLoomProfile::load_any(&dir).unwrap();
+        assert_eq!(reloaded.iso_ids, vec!["custom-linux.iso"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

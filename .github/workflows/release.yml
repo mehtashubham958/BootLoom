@@ -18,21 +18,56 @@ jobs:
         with:
           node-version: 20
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
       - name: Install Linux dependencies
         if: matrix.os == 'ubuntu-22.04'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf squashfs-tools rpm
       - name: Install frontend deps
-        run: npm install
+        run: npm ci
       - name: Run unit, i18n, and frontend verification tests
         run: |
           cargo test --workspace
           npm test
           npm run build
-      - name: Build CLI
+      - name: Build CLI (host)
+        if: matrix.os != 'macos-latest'
         run: cargo build --release -p bootloom-cli
-      - name: Build Tauri App (AppImage/DEB, Windows EXE, macOS DMG)
+      - name: Build CLI (macOS universal)
+        if: matrix.os == 'macos-latest'
+        run: |
+          cargo build --release --target aarch64-apple-darwin -p bootloom-cli
+          cargo build --release --target x86_64-apple-darwin -p bootloom-cli
+          mkdir -p target/release
+          lipo -create \
+            target/aarch64-apple-darwin/release/bootloom-cli \
+            target/x86_64-apple-darwin/release/bootloom-cli \
+            -output target/release/bootloom-cli
+      - name: Upload CLI binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bootloom-cli-${{ matrix.os }}
+          path: |
+            target/release/bootloom-cli
+            target/release/bootloom-cli.exe
+      - name: Build Tauri App (Linux AppImage/DEB/RPM)
+        if: matrix.os == 'ubuntu-22.04'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --config src-tauri/tauri.linux.conf.json
+      - name: Build Tauri App (macOS universal DMG)
+        if: matrix.os == 'macos-latest'
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --target universal-apple-darwin
+      - name: Build Tauri App (Windows EXE)
+        if: matrix.os == 'windows-latest'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

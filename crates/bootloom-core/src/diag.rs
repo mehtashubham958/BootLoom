@@ -238,7 +238,7 @@ $nics = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -or $_.MacAddress }
                 }
             }
         }
-        return HardwareReport {
+        HardwareReport {
             hostname: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "windows-host".to_string()),
             cpu_model: std::env::var("PROCESSOR_IDENTIFIER")
                 .unwrap_or_else(|_| "x86_64 Processor".to_string()),
@@ -247,7 +247,7 @@ $nics = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -or $_.MacAddress }
             smart_health: Vec::new(),
             battery: None,
             nics: Vec::new(),
-        };
+        }
     }
 
     #[cfg(target_os = "macos")]

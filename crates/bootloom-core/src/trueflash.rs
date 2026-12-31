@@ -119,14 +119,13 @@ sync\n"
             .ok_or_else(|| format!("Invalid Windows target device: {}", binding.device_id))?;
         let meta = std::fs::metadata(image_path).map_err(|e| e.to_string())?;
         let img_len = meta.len();
-        let aligned_bytes = ((img_len + 1_048_575) / 1_048_576).max(16) * 1_048_576 + 4_194_304;
+        let aligned_bytes = img_len.div_ceil(1_048_576).max(16) * 1_048_576 + 4_194_304;
         let img_q = image_path.display().to_string().replace('\'', "''");
         let guard = binding.windows_revalidation_ps(phy_num);
 
         let ps_body = if raw_full_disk {
             format!(
                 "{guard} \
-$ErrorActionPreference='Stop'; \
 Clear-Disk -Number {phy_num} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue; \
 Update-Disk -Number {phy_num}; \
 Start-Sleep -Seconds 1; \
@@ -134,7 +133,26 @@ $src = [System.IO.File]::OpenRead('{img_q}'); \
 $dst = [System.IO.File]::Open('\\\\.\\PhysicalDrive{phy_num}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite); \
 try {{ \
   $buf = New-Object byte[] 4194304; \
-  while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {{ $dst.Write($buf, 0, $n) }}; \
+  $totalLen = $src.Length; \
+  $pos = [int64]0; \
+  while ($pos -lt $totalLen) {{ \
+    $filled = 0; \
+    while ($filled -lt $buf.Length -and ($pos + $filled) -lt $totalLen) {{ \
+      $n = $src.Read($buf, $filled, $buf.Length - $filled); \
+      if ($n -le 0) {{ break }}; \
+      $filled += $n; \
+    }}; \
+    if ($filled -le 0) {{ break }}; \
+    $pos += $filled; \
+    $writeLen = $filled; \
+    $rem = $writeLen % 4096; \
+    if ($rem -ne 0) {{ \
+      $pad = 4096 - $rem; \
+      [Array]::Clear($buf, $writeLen, $pad); \
+      $writeLen += $pad; \
+    }}; \
+    $dst.Write($buf, 0, $writeLen); \
+  }}; \
   $dst.Flush(); \
 }} finally {{ $src.Dispose(); $dst.Dispose() }}; \
 Update-Disk -Number {phy_num}"
@@ -142,7 +160,6 @@ Update-Disk -Number {phy_num}"
         } else {
             format!(
                 "{guard} \
-$ErrorActionPreference='Stop'; \
 if ($d.PartitionStyle -ne 'GPT') {{ throw 'Scratch tail mode requires GPT USB disk (or enable Raw Full-Disk Write).' }}; \
 if ($d.LargestFreeExtent -lt {aligned_bytes}) {{ throw \"Need {aligned_bytes} bytes free unallocated tail space, found $($d.LargestFreeExtent). Enable Raw Full-Disk Write or shrink last partition.\" }}; \
 $part = New-Partition -DiskNumber {phy_num} -Size {aligned_bytes} -GptType '{TRUEFLASH_GPT_TYPE}'; \
@@ -153,31 +170,34 @@ $dst = [System.IO.File]::Open('\\\\.\\PhysicalDrive{phy_num}', [System.IO.FileMo
 try {{ \
   [void]$dst.Seek($off, [System.IO.SeekOrigin]::Begin); \
   $buf = New-Object byte[] 4194304; \
-  while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {{ $dst.Write($buf, 0, $n) }}; \
+  $totalLen = $src.Length; \
+  $pos = [int64]0; \
+  while ($pos -lt $totalLen) {{ \
+    $filled = 0; \
+    while ($filled -lt $buf.Length -and ($pos + $filled) -lt $totalLen) {{ \
+      $n = $src.Read($buf, $filled, $buf.Length - $filled); \
+      if ($n -le 0) {{ break }}; \
+      $filled += $n; \
+    }}; \
+    if ($filled -le 0) {{ break }}; \
+    $pos += $filled; \
+    $writeLen = $filled; \
+    $rem = $writeLen % 4096; \
+    if ($rem -ne 0) {{ \
+      $pad = 4096 - $rem; \
+      [Array]::Clear($buf, $writeLen, $pad); \
+      $writeLen += $pad; \
+    }}; \
+    $dst.Write($buf, 0, $writeLen); \
+  }}; \
   $dst.Flush(); \
 }} finally {{ $src.Dispose(); $dst.Dispose() }}; \
 Update-Disk -Number {phy_num}"
             )
         };
 
-        let runner = format!(
-            "$p = Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile', '-Command', '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
-            ps_body.replace('\'', "''")
-        );
-        let out = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &runner])
-            .output()
-            .map_err(|e| format!("Failed to invoke elevated Windows True Flash: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            let detail = if !err.is_empty() { err } else { msg };
-            return Err(if detail.is_empty() {
-                format!("Windows True Flash exited with status {}", out.status)
-            } else {
-                detail
-            });
-        }
+        crate::drives::run_elevated_powershell(&ps_body, None)
+            .map_err(|e| format!("Windows True Flash failed: {e}"))?;
         Ok(if raw_full_disk {
             format!(
                 "True Flash complete: raw-wrote {} to {}",
@@ -199,10 +219,11 @@ Update-Disk -Number {phy_num}"
             return Err("On macOS, enable 'Raw Full-Disk Write' for True Flash (`dd` to /dev/rdiskN).".to_string());
         }
         let img_q = image_path.to_string_lossy().replace('\'', "'\\''");
-        let rdisk = binding.device_id.replace("/dev/disk", "/dev/rdisk");
+        let rdisk = binding.device_id.replace("/dev/disk", "/dev/rdisk").replace('\'', "'\\''");
+        let reval = binding.macos_revalidation_shell();
         let shell_cmd = format!(
-            "diskutil info '{disk}' | grep -q 'Internal:.*No' && diskutil unmountDisk '{disk}' && dd if='{img_q}' of='{rdisk}' bs=4194304 && sync",
-            disk = binding.device_id
+            "{reval} && diskutil unmountDisk '{disk}' && dd if='{img_q}' of='{rdisk}' bs=4194304 && sync",
+            disk = binding.device_id.replace('\'', "'\\''")
         );
         let apple_script = format!(
             "do shell script \"{}\" with administrator privileges",
@@ -357,16 +378,15 @@ pub fn create_vlnk_shortcut(
 set -e
 INST_DIR="$1"
 shift
-STAGE="/tmp/bootloom_vlnk_$$"
-rm -rf "$STAGE"
+STAGE=$(mktemp -d /tmp/bootloom_vlnk_XXXXXX)
 mkdir -p "$STAGE/tool"
 chmod 700 "$STAGE"
+trap 'rm -rf "$STAGE"' EXIT
 cp -a "$INST_DIR/VentoyVlnk.sh" "$STAGE/"
 cp -a "$INST_DIR/tool/." "$STAGE/tool/"
 chmod -R u+rwX "$STAGE" 2>/dev/null || true
-trap 'rm -rf "$STAGE"' EXIT
-cd /tmp
-exec sh "$STAGE/VentoyVlnk.sh" "$@"
+cd "$STAGE"
+sh "$STAGE/VentoyVlnk.sh" "$@"
 "#;
         let args = [
             "sh".to_string(),

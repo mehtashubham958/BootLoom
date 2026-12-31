@@ -24,6 +24,8 @@ pub enum DownloadError {
     UnsafeFilename(String),
     #[error("GPG signature verification failed: {0}")]
     SignatureInvalid(String),
+    #[error("{0}")]
+    PreflightFailed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,8 @@ pub struct DownloadProgress {
     pub verified: Option<bool>,
     #[serde(default)]
     pub trust: Option<VerificationOutcome>,
+    #[serde(default)]
+    pub phase: Option<String>,
 }
 
 /// Validate that a filename is a single clean filename with no traversal or special characters.
@@ -71,7 +75,77 @@ pub fn validate_safe_filename(filename: &str) -> Result<String, DownloadError> {
     Ok(trimmed.to_string())
 }
 
-/// Validate HTTPS download URL, block loopback/link-local hosts, and enforce optional host allowlist.
+fn is_blocked_internal_host(raw_host: &str) -> bool {
+    let trimmed = raw_host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let host = trimmed.split('%').next().unwrap_or(&trimmed);
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.starts_with("0.")
+    {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                let o = v4.octets();
+                o[0] == 0
+                    || v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+                    || (o[0] == 100 && (64..=127).contains(&o[1]))
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    let o = mapped.octets();
+                    return o[0] == 0
+                        || mapped.is_loopback()
+                        || mapped.is_private()
+                        || mapped.is_link_local()
+                        || mapped.is_unspecified()
+                        || mapped.is_broadcast()
+                        || mapped.is_multicast()
+                        || (o[0] == 100 && (64..=127).contains(&o[1]));
+                }
+                if let Some(compat) = v6.to_ipv4() {
+                    let o = compat.octets();
+                    return o[0] == 0
+                        || compat.is_loopback()
+                        || compat.is_private()
+                        || compat.is_link_local()
+                        || compat.is_unspecified()
+                        || compat.is_broadcast()
+                        || compat.is_multicast()
+                        || (o[0] == 100 && (64..=127).contains(&o[1]));
+                }
+                let seg0 = v6.segments()[0];
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (seg0 & 0xfe00) == 0xfc00
+                    || (seg0 & 0xffc0) == 0xfe80
+            }
+        };
+    }
+    // Block non-canonical numeric/hex/octal IPv4 encodings like 127.1 or 0x7f000001
+    let looks_numeric_ip = host.split('.').all(|seg| {
+        !seg.is_empty()
+            && (seg.starts_with("0x")
+                || seg.chars().all(|c| c.is_ascii_digit()))
+    });
+    looks_numeric_ip
+}
+
+/// Validate HTTPS download URL, block loopback/private/link-local hosts, and enforce optional host allowlist.
 pub fn validate_download_url(
     url: &str,
     allowed_hosts: Option<&[&str]>,
@@ -96,14 +170,7 @@ pub fn validate_download_url(
     }
     .to_lowercase();
 
-    if host.is_empty()
-        || host == "localhost"
-        || host == "[::1]"
-        || host.starts_with("127.")
-        || host.starts_with("169.254.")
-        || host.starts_with("0.")
-        || host.ends_with(".local")
-    {
+    if is_blocked_internal_host(&host) {
         return Err(DownloadError::UntrustedSource(format!(
             "Blocked internal/loopback download host '{host}'"
         )));
@@ -147,6 +214,12 @@ impl Drop for PartCleanupGuard {
     }
 }
 
+pub(crate) fn build_hardened_http_client_pub(
+    timeout: Duration,
+) -> Result<reqwest::Client, reqwest::Error> {
+    build_hardened_http_client(timeout)
+}
+
 fn build_hardened_http_client(timeout: Duration) -> Result<reqwest::Client, reqwest::Error> {
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= 6 {
@@ -156,13 +229,7 @@ fn build_hardened_http_client(timeout: Duration) -> Result<reqwest::Client, reqw
             return attempt.error("Blocked redirect to non-HTTPS URL");
         }
         if let Some(h) = attempt.url().host_str() {
-            let hl = h.to_lowercase();
-            if hl == "localhost"
-                || hl == "::1"
-                || hl == "[::1]"
-                || hl.starts_with("127.")
-                || hl.starts_with("169.254.")
-            {
+            if is_blocked_internal_host(h) {
                 return attempt.error("Blocked redirect to internal host");
             }
         }
@@ -171,6 +238,7 @@ fn build_hardened_http_client(timeout: Duration) -> Result<reqwest::Client, reqw
     reqwest::Client::builder()
         .user_agent("BootLoom/0.1 (Linux; UEFI-Multiboot)")
         .connect_timeout(timeout)
+        .read_timeout(Duration::from_secs(60))
         .redirect(policy)
         .build()
 }
@@ -199,6 +267,8 @@ where
     let client = build_hardened_http_client(Duration::from_secs(20))?;
     let res = client.get(url).send().await?.error_for_status()?;
     let total_bytes = res.content_length().unwrap_or(0);
+    crate::formatter::preflight_usb_file_write(parent_dir, total_bytes, &safe_name)
+        .map_err(DownloadError::PreflightFailed)?;
 
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let part_path = parent_dir.join(format!(".{safe_name}.bootloom.part.{}.{seq}", std::process::id()));
@@ -231,6 +301,7 @@ where
                 speed_mbps: (downloaded as f64 / (1024.0 * 1024.0)) / elapsed,
                 verified: None,
                 trust: None,
+                phase: None,
             });
             last_emit = Some(now);
         }
@@ -246,6 +317,7 @@ where
         speed_mbps: final_speed,
         verified: None,
         trust: None,
+        phase: None,
     });
 
     writer.flush().await?;
@@ -274,6 +346,7 @@ where
         speed_mbps: final_speed,
         verified: Some(expected_sha256.is_some()),
         trust: None,
+        phase: None,
     });
 
     Ok(actual_hex)
@@ -319,6 +392,24 @@ where
 
     tokio::fs::create_dir_all(dest_dir).await?;
     let canon_dir = std::fs::canonicalize(dest_dir)?;
+    if entry.size_hint_gb >= 4.2 {
+        let approx_bytes = ((entry.size_hint_gb as f64) * 1_000_000_000.0) as u64;
+        crate::formatter::preflight_usb_file_write(&canon_dir, approx_bytes, &safe_filename)
+            .map_err(DownloadError::PreflightFailed)?;
+    } else if entry.size_hint_gb > 0.1 {
+        let approx_bytes = ((entry.size_hint_gb as f64) * 900_000_000.0) as u64;
+        if let Some(avail) = crate::formatter::available_space_bytes(&canon_dir) {
+            if avail < approx_bytes {
+                return Err(DownloadError::PreflightFailed(format!(
+                    "Insufficient free space on {} for '{}' (~{:.1} GB needed, {:.1} GB free).",
+                    canon_dir.display(),
+                    safe_filename,
+                    entry.size_hint_gb,
+                    avail as f64 / 1e9
+                )));
+            }
+        }
+    }
     let dest = canon_dir.join(&safe_filename);
 
     let sha_gpg = if let Some(sha_url) = &entry.sha256_url {
@@ -327,7 +418,7 @@ where
         resolve_expected_sha256_with_gpg(sha_url, &safe_filename)
             .await
             .map_err(|e| {
-                if e.contains("BADSIG") {
+                if e.contains("BADSIG") || e.contains("INVALID") || e.contains("REVOKED") {
                     DownloadError::SignatureInvalid(e)
                 } else {
                     DownloadError::UntrustedSource(e)
@@ -374,6 +465,18 @@ where
     })
     .await?;
 
+    if needs_extract {
+        on_progress(DownloadProgress {
+            id: entry.id.clone(),
+            downloaded_bytes: last_bytes,
+            total_bytes: last_bytes,
+            speed_mbps: last_speed,
+            verified: None,
+            trust: None,
+            phase: Some(format!("Decompressing {safe_filename}...")),
+        });
+    }
+
     let (final_path, extracted) = maybe_extract_compressed_image(&dest)?;
     if needs_extract {
         on_progress(DownloadProgress {
@@ -386,6 +489,7 @@ where
                 VerificationOutcome::GpgAndChecksumVerified | VerificationOutcome::ChecksumOnlyUnsigned
             )),
             trust: Some(outcome),
+            phase: None,
         });
     }
 
@@ -446,7 +550,7 @@ pub fn maybe_extract_compressed_image(archive_path: &Path) -> Result<(PathBuf, b
             ))
         })?;
 
-        let mut entry = zip.by_index(idx).map_err(|e| {
+        let entry = zip.by_index(idx).map_err(|e| {
             DownloadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         })?;
         let raw_leaf = Path::new(entry.name())
@@ -454,14 +558,30 @@ pub fn maybe_extract_compressed_image(archive_path: &Path) -> Result<(PathBuf, b
             .and_then(|s| s.to_str())
             .unwrap_or("extracted.iso");
         let safe_out = validate_safe_filename(raw_leaf)?;
+        let declared_size = entry.size();
+        const MAX_EXTRACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+        if declared_size > MAX_EXTRACT_BYTES {
+            return Err(DownloadError::PreflightFailed(format!(
+                "Extracted image '{safe_out}' exceeds 16 GiB safety cap."
+            )));
+        }
+        crate::formatter::preflight_usb_file_write(parent, declared_size, &safe_out)
+            .map_err(DownloadError::PreflightFailed)?;
         let final_out = parent.join(&safe_out);
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let part_out = parent.join(format!(".{safe_out}.bootloom.part.{}.{seq}", std::process::id()));
         let mut cleanup = PartCleanupGuard(Some(part_out.clone()));
 
         {
+            use std::io::Read;
             let mut out_file = std::fs::File::create(&part_out)?;
-            std::io::copy(&mut entry, &mut out_file)?;
+            let mut limited = entry.take(MAX_EXTRACT_BYTES + 1);
+            let written = std::io::copy(&mut limited, &mut out_file)?;
+            if written > MAX_EXTRACT_BYTES {
+                return Err(DownloadError::PreflightFailed(format!(
+                    "Decompressed '{safe_out}' exceeded 16 GiB safety cap."
+                )));
+            }
             out_file.sync_all()?;
         }
         std::fs::rename(&part_out, &final_out)?;
@@ -472,10 +592,12 @@ pub fn maybe_extract_compressed_image(archive_path: &Path) -> Result<(PathBuf, b
 
     if lower.ends_with(".bz2") || lower.ends_with(".xz") {
         let is_bz2 = lower.ends_with(".bz2");
-        let stripped = fname
-            .strip_suffix(if is_bz2 { ".bz2" } else { ".xz" })
-            .or_else(|| fname.strip_suffix(if is_bz2 { ".BZ2" } else { ".XZ" }))
-            .unwrap_or("extracted.iso");
+        let suffix_len = if is_bz2 { 4 } else { 3 };
+        let stripped = if fname.len() > suffix_len {
+            &fname[..fname.len() - suffix_len]
+        } else {
+            "extracted.iso"
+        };
         let safe_out = validate_safe_filename(stripped)?;
         let final_out = parent.join(&safe_out);
         let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -483,20 +605,68 @@ pub fn maybe_extract_compressed_image(archive_path: &Path) -> Result<(PathBuf, b
         let mut cleanup = PartCleanupGuard(Some(part_out.clone()));
 
         {
+            use std::io::{Read, Write};
+            const MAX_EXTRACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
             let in_file = std::fs::File::open(archive_path)?;
             let mut buf_in = std::io::BufReader::new(in_file);
             let mut out_file = std::io::BufWriter::with_capacity(4 * 1024 * 1024, std::fs::File::create(&part_out)?);
             if is_bz2 {
-                let mut decoder = bzip2_rs::DecoderReader::new(buf_in);
-                std::io::copy(&mut decoder, &mut out_file)?;
+                let mut decoder = bzip2_rs::DecoderReader::new(buf_in).take(MAX_EXTRACT_BYTES + 1);
+                let written = std::io::copy(&mut decoder, &mut out_file)?;
+                if written > MAX_EXTRACT_BYTES {
+                    return Err(DownloadError::PreflightFailed(format!(
+                        "Decompressed '{safe_out}' exceeded 16 GiB safety cap."
+                    )));
+                }
             } else {
-                lzma_rs::xz_decompress(&mut buf_in, &mut out_file).map_err(|e| {
+                struct LimitedWriter<W> {
+                    inner: W,
+                    written: u64,
+                    limit: u64,
+                }
+                impl<W: std::io::Write> std::io::Write for LimitedWriter<W> {
+                    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                        if self.written.saturating_add(buf.len() as u64) > self.limit {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::FileTooLarge,
+                                "Decompressed image exceeded 16 GiB safety cap.",
+                            ));
+                        }
+                        let n = self.inner.write(buf)?;
+                        self.written = self.written.saturating_add(n as u64);
+                        Ok(n)
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        self.inner.flush()
+                    }
+                }
+                let mut lim_out = LimitedWriter {
+                    inner: &mut out_file,
+                    written: 0,
+                    limit: MAX_EXTRACT_BYTES,
+                };
+                lzma_rs::xz_decompress(&mut buf_in, &mut lim_out).map_err(|e| {
                     DownloadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
                 })?;
             }
-            use std::io::Write;
             out_file.flush()?;
-            out_file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+            let inner = out_file.into_inner().map_err(|e| e.into_error())?;
+            let actual_len = inner.metadata().map(|m| m.len()).unwrap_or(0);
+            if actual_len > MAX_EXTRACT_BYTES {
+                return Err(DownloadError::PreflightFailed(format!(
+                    "Decompressed '{safe_out}' exceeded 16 GiB safety cap."
+                )));
+            }
+            if actual_len > crate::formatter::FAT32_MAX_FILE_BYTES {
+                if let Some(fs) = crate::formatter::query_mount_fstype(parent) {
+                    if fs.contains("vfat") || fs.contains("fat32") || fs.contains("msdos") {
+                        return Err(DownloadError::PreflightFailed(format!(
+                            "Decompressed '{safe_out}' exceeds FAT32 4 GiB limit."
+                        )));
+                    }
+                }
+            }
+            inner.sync_all()?;
         }
         std::fs::rename(&part_out, &final_out)?;
         cleanup.0 = None;
@@ -533,7 +703,7 @@ pub fn parse_sha256_from_body(body: &str, filename: &str, single_file_hint: bool
         if l.is_empty() || l.starts_with('#') || l.starts_with("-----") {
             continue;
         }
-        if !l.contains(needle) {
+        if !line_references_exact_file(l, needle) {
             continue;
         }
         if let Some((_, rhs)) = l.split_once('=') {
@@ -580,6 +750,32 @@ pub fn parse_sha256_from_body(body: &str, filename: &str, single_file_hint: bool
     None
 }
 
+fn line_references_exact_file(line: &str, filename: &str) -> bool {
+    if filename.is_empty() {
+        return false;
+    }
+    let clean = filename.trim();
+    // BSD format: SHA256 (path/to/filename) = hash
+    if let (Some(lp), Some(rp)) = (line.find('('), line.find(')')) {
+        if rp > lp {
+            let inside = line[lp + 1..rp].trim().trim_start_matches("./");
+            let leaf = inside.rsplit('/').next().unwrap_or(inside);
+            if leaf == clean {
+                return true;
+            }
+        }
+    }
+    // GNU format: hash [* ]filename (supports spaces in filename)
+    if let Some((_, rest)) = line.split_once(char::is_whitespace) {
+        let name = rest.trim_start().trim_start_matches('*').trim_start_matches("./");
+        let leaf = name.rsplit('/').next().unwrap_or(name);
+        if leaf == clean {
+            return true;
+        }
+    }
+    false
+}
+
 fn find_sha256_in_json(val: &serde_json::Value, filename: &str) -> Option<String> {
     match val {
         serde_json::Value::Object(map) => {
@@ -589,8 +785,13 @@ fn find_sha256_in_json(val: &serde_json::Value, filename: &str) -> Option<String
                     let url_match = map
                         .get("url")
                         .and_then(|u| u.as_str())
-                        .map(|u| u.contains(filename) || filename.is_empty())
-                        .unwrap_or(true);
+                        .map(|u| {
+                            filename.is_empty()
+                                || u.rsplit('/').next().is_some_and(|leaf| {
+                                    leaf.split(&['?', '#'][..]).next().unwrap_or(leaf) == filename
+                                })
+                        })
+                        .unwrap_or(filename.is_empty());
                     if url_match {
                         return Some(low);
                     }
@@ -632,35 +833,55 @@ pub async fn resolve_expected_sha256_with_gpg(
 ) -> Result<Option<(String, Option<bool>)>, String> {
     validate_download_url(sha256_url, None).map_err(|e| e.to_string())?;
     let client = build_hardened_http_client(Duration::from_secs(12)).map_err(|e| e.to_string())?;
-    let Ok(res) = client.get(sha256_url).send().await else {
-        return Ok(None);
-    };
+    let res = client
+        .get(sha256_url)
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch official checksum manifest ({sha256_url}): {e}"))?;
     if !res.status().is_success() {
-        return Ok(None);
+        return Err(format!(
+            "Official checksum manifest returned HTTP {} ({sha256_url})",
+            res.status()
+        ));
     }
-    let Ok(body) = res.text().await else {
-        return Ok(None);
-    };
+    let body = res
+        .text()
+        .await
+        .map_err(|e| format!("Failed reading checksum manifest ({sha256_url}): {e}"))?;
 
     let gpg_status = verify_gpg_for_sums(&client, sha256_url, &body).await?;
     let single_hint = sha256_url.to_ascii_lowercase().ends_with(".sha256");
     if let Some(hash) = parse_sha256_from_body(&body, filename, single_hint) {
         return Ok(Some((hash, gpg_status)));
     }
-    Ok(None)
+    Err(format!(
+        "Checksum for '{filename}' not found in official manifest ({sha256_url})"
+    ))
 }
 
 fn run_gpg_verify(args: &[std::ffi::OsString]) -> Result<Option<bool>, String> {
+    use std::io::Read;
     let mut cmd = std::process::Command::new("gpg");
     cmd.args(["--batch", "--status-fd", "1"]);
-    // Include common Linux system distro keyrings when available (read-only) so official ISOs verify cleanly
-    for kr in [
-        "/usr/share/keyrings/ubuntu-archive-keyring.gpg",
-        "/usr/share/keyrings/debian-archive-keyring.gpg",
-        "/usr/share/keyrings/kali-archive-keyring.gpg",
-    ] {
-        if Path::new(kr).is_file() {
-            cmd.args(["--keyring", kr]);
+    // Include binary system distro GPG keyrings (.gpg / .kbx), skipping ASCII-armored files that break --keyring
+    for dir in ["/usr/share/keyrings", "/usr/share/pacman/keyrings", "/etc/pki/rpm-gpg"] {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_file()
+                    && p.extension()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("gpg") || ext.eq_ignore_ascii_case("kbx"))
+                {
+                    if let Ok(mut f) = std::fs::File::open(&p) {
+                        let mut hdr = [0u8; 5];
+                        let n = f.read(&mut hdr).unwrap_or(0);
+                        if n > 0 && !hdr[..n].starts_with(b"-----") {
+                            cmd.arg("--keyring").arg(p);
+                        }
+                    }
+                }
+            }
         }
     }
     cmd.arg("--verify");
@@ -668,7 +889,10 @@ fn run_gpg_verify(args: &[std::ffi::OsString]) -> Result<Option<bool>, String> {
     if let Ok(o) = cmd.output() {
         let stdout = String::from_utf8_lossy(&o.stdout);
         if stdout.contains("BADSIG") || stdout.contains("REVKEYSIG") {
-            return Err("GPG signature INVALID (BADSIG/REVKEYSIG)!".to_string());
+            return Err("GPG signature INVALID/REVOKED (BADSIG/REVKEYSIG)!".to_string());
+        }
+        if stdout.contains("EXPKEYSIG") || stdout.contains("EXPSIG") {
+            return Ok(None);
         }
         if o.status.success() && stdout.contains("GOODSIG") && stdout.contains("VALIDSIG") {
             return Ok(Some(true));
@@ -677,17 +901,34 @@ fn run_gpg_verify(args: &[std::ffi::OsString]) -> Result<Option<bool>, String> {
     Ok(None)
 }
 
+fn write_exclusive_temp(prefix: &str, ext: &str, data: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let pid = std::process::id();
+    for _ in 0..8 {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("{prefix}_{pid}_{seq}{ext}"));
+        match std::fs::OpenOptions::new().create_new(true).write(true).open(&p) {
+            Ok(mut f) => {
+                f.write_all(data).map_err(|e| {
+                    let _ = std::fs::remove_file(&p);
+                    e.to_string()
+                })?;
+                return Ok(p);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("Failed to create exclusive temporary verification file".to_string())
+}
+
 async fn verify_gpg_for_sums(
     client: &reqwest::Client,
     sha256_url: &str,
     sums_body: &str,
 ) -> Result<Option<bool>, String> {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-
     if sums_body.contains("-----BEGIN PGP SIGNED MESSAGE-----") {
-        let clear_p = std::env::temp_dir().join(format!("bootloom_clear_{pid}_{seq}.asc"));
-        let _ = std::fs::write(&clear_p, sums_body.as_bytes());
+        let clear_p = write_exclusive_temp("bootloom_clear", ".asc", sums_body.as_bytes())?;
         let res = run_gpg_verify(&[clear_p.as_os_str().to_os_string()]);
         let _ = std::fs::remove_file(&clear_p);
         return res;
@@ -704,10 +945,14 @@ async fn verify_gpg_for_sums(
         let Ok(sig_bytes) = sig_res.bytes().await else {
             continue;
         };
-        let data_p = std::env::temp_dir().join(format!("bootloom_sums_{pid}_{seq}.txt"));
-        let sig_p = std::env::temp_dir().join(format!("bootloom_sums_{pid}_{seq}{ext}"));
-        let _ = std::fs::write(&data_p, sums_body.as_bytes());
-        let _ = std::fs::write(&sig_p, &sig_bytes);
+        let data_p = write_exclusive_temp("bootloom_sums", ".txt", sums_body.as_bytes())?;
+        let sig_p = match write_exclusive_temp("bootloom_sig", ext, &sig_bytes) {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = std::fs::remove_file(&data_p);
+                return Err(e);
+            }
+        };
 
         let res = run_gpg_verify(&[
             sig_p.as_os_str().to_os_string(),
@@ -715,7 +960,11 @@ async fn verify_gpg_for_sums(
         ]);
         let _ = std::fs::remove_file(&data_p);
         let _ = std::fs::remove_file(&sig_p);
-        return res.map_err(|e| format!("{e} ({sig_url})"));
+        match res {
+            Ok(Some(true)) => return Ok(Some(true)),
+            Err(e) => return Err(format!("{e} ({sig_url})")),
+            Ok(Some(false)) | Ok(None) => continue,
+        }
     }
     Ok(None)
 }

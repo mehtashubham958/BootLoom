@@ -151,10 +151,11 @@ if [ "$CMD" = "c" ]; then
     mntdev=$(mountpoint -d "${FULLDIR}")
     vlog "mountpoint is ${FULLDIR}  dev $mntdev"
     
-    #check fs
-    if grep -q " ${FULLDIR} " /proc/mounts; then
-        DEV=$(grep " ${FULLDIR} " /proc/mounts | awk '{print $1}')
-        FS=$(grep " ${FULLDIR} " /proc/mounts | awk '{print $3}')
+    #check fs (escape \, space, tab, newline for /proc/mounts and match literally with -F)
+    ESC_FULLDIR=$(printf '%s' "${FULLDIR}" | sed 's/\\/\\134/g; s/ /\\040/g; s/\t/\\011/g')
+    if grep -Fq " ${ESC_FULLDIR} " /proc/mounts; then
+        DEV=$(grep -F " ${ESC_FULLDIR} " /proc/mounts | tail -n 1 | awk '{print $1}')
+        FS=$(grep -F " ${ESC_FULLDIR} " /proc/mounts | tail -n 1 | awk '{print $3}')
         vlog "File system of $DEV is $FS"
         
         if echo $FS | grep -E -q "ext2|ext3|ext4|exfat|vfat|fat32|fat16|fat12|ntfs|xfs|udf"; then
@@ -197,7 +198,7 @@ if [ "$CMD" = "c" ]; then
     
     if [ -z "$IMGPARTITION" ]; then
         echo "Disk partition not found for $FULLDIR"
-        grep " $FULLDIR " /proc/mounts
+        grep -F " ${ESC_FULLDIR} " /proc/mounts
         exit 1
     fi
     
