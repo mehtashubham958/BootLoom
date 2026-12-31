@@ -1,0 +1,29 @@
+# Rust / Cargo
+/target/
+**/target/
+Cargo.lock.bak
+**/*.rs.bk
+
+# Node / Frontend
+/node_modules/
+/dist/
+npm-debug.log*
+
+# Generated / temporary artifacts
+*.AppImage
+*.deb
+*.rpm
+*.exe
+*.msi
+*.dmg
+*.part
+*.bootloom.part*
+resources/installer/log.txt
+resources/installer/tool/*/log.txt
+Archive.zip
+
+# Local IDE / OS metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

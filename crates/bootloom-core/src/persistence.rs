@@ -1,0 +1,403 @@
+use crate::downloader::validate_safe_filename;
+use serde_json::{json, Value};
+#[cfg(target_os = "linux")]
+use std::io::Write;
+use std::path::Path;
+use std::process::Command;
+#[cfg(target_os = "linux")]
+use std::process::Stdio;
+
+fn validate_fs_type(fs_type: &str) -> Result<&'static str, String> {
+    match fs_type.trim().to_ascii_lowercase().as_str() {
+        "xfs" => Ok("mkfs.xfs"),
+        "ext4" | "" => Ok("mkfs.ext4"),
+        other => Err(format!("Unsupported persistence filesystem '{other}' (expected ext4 or xfs).")),
+    }
+}
+
+/// Create and format a sparse `.dat` persistence overlay file (ext4 or xfs).
+pub fn create_persistence_file(
+    dest_path: &Path,
+    size_mb: u64,
+    label: &str,
+    fs_type: &str,
+) -> Result<(), String> {
+    let mkfs = validate_fs_type(fs_type)?;
+    let clean_label: String = {
+        let s: String = label
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(16)
+            .collect();
+        if s.is_empty() { "casper-rw".to_string() } else { s }
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (dest_path, size_mb, mkfs, clean_label);
+        return Err(
+            "Creating ext4/xfs persistence images natively is supported on Linux (or Windows with WSL); macOS does not ship mkfs.ext4/mkfs.xfs."
+                .to_string(),
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(parent) = dest_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+
+        let file = std::fs::File::create(dest_path).map_err(|e| e.to_string())?;
+        file.set_len(size_mb * 1024 * 1024)
+            .map_err(|e| e.to_string())?;
+        drop(file);
+
+        #[cfg(target_os = "windows")]
+        {
+            let win_path = dest_path.to_string_lossy().into_owned();
+            let path_out = Command::new("wsl")
+                .args(["-e", "wslpath", "-u", &win_path])
+                .output()
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(dest_path);
+                    format!("Formatting {fs_type} persistence on Windows requires WSL ({e}). Run `wsl --install` or create persistence on Linux.")
+                })?;
+            if !path_out.status.success() {
+                let _ = std::fs::remove_file(dest_path);
+                let err = String::from_utf8_lossy(&path_out.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    "WSL `wslpath` failed. Ensure a WSL distro is initialized (`wsl --install`).".to_string()
+                } else {
+                    err
+                });
+            }
+            let wsl_path = String::from_utf8_lossy(&path_out.stdout).trim().to_string();
+            if wsl_path.is_empty() {
+                let _ = std::fs::remove_file(dest_path);
+                return Err("WSL returned empty Linux path for persistence file.".to_string());
+            }
+            let out = Command::new("wsl")
+                .args(["-e", mkfs, "-F", "-L", &clean_label, &wsl_path])
+                .output()
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(dest_path);
+                    format!("Failed to run WSL {mkfs}: {e}")
+                })?;
+            if !out.status.success() {
+                let _ = std::fs::remove_file(dest_path);
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                return Err(if err.is_empty() {
+                    format!("WSL {mkfs} failed. Ensure `e2fsprogs`/`xfsprogs` is installed in WSL.")
+                } else {
+                    err
+                });
+            }
+            return Ok(());
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let out = Command::new(mkfs)
+                .args(["-F", "-L", &clean_label])
+                .arg(dest_path)
+                .output()
+                .map_err(|e| {
+                    let _ = std::fs::remove_file(dest_path);
+                    format!("Failed to run {mkfs}: {e}")
+                })?;
+
+            if !out.status.success() {
+                let _ = std::fs::remove_file(dest_path);
+                return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn check_fat32_4gb_limit(target_path: &Path, total_mb: u64) -> Result<(), String> {
+    if total_mb >= 4096 {
+        let probe = if target_path.exists() {
+            target_path.to_path_buf()
+        } else if let Some(p) = target_path.parent() {
+            p.to_path_buf()
+        } else {
+            return Ok(());
+        };
+        if let Some(fs) = crate::formatter::query_mount_fstype(&probe) {
+            if fs.contains("vfat") || fs.contains("fat32") || fs.contains("msdos") {
+                return Err(format!(
+                    "Target USB filesystem is FAT32 ({fs}), which cannot store files >= 4096 MB (requested {total_mb} MB). Reduce size below 4096 MB or format the USB partition as exFAT/NTFS/ext4."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Create a BootLoom persistence `.dat` file (optionally LUKS2-encrypted on Linux) and link it in `/ventoy/ventoy.json`.
+#[allow(clippy::too_many_arguments)]
+pub fn create_bootloom_persistence(
+    usb_root: &Path,
+    installer_script: &Path,
+    out_filename: &str,
+    size_mb: u64,
+    label: &str,
+    fs_type: &str,
+    passphrase: Option<&str>,
+    iso_rel_path: Option<&str>,
+    persistence_conf: Option<&str>,
+) -> Result<String, String> {
+    create_bootloom_persistence_with_progress(
+        usb_root,
+        installer_script,
+        out_filename,
+        size_mb,
+        label,
+        fs_type,
+        passphrase,
+        iso_rel_path,
+        persistence_conf,
+        |_, _| {},
+    )
+}
+
+/// Create a BootLoom persistence `.dat` file with progress callbacks and link it in `/ventoy/ventoy.json`.
+#[allow(clippy::too_many_arguments)]
+pub fn create_bootloom_persistence_with_progress<F>(
+    usb_root: &Path,
+    installer_script: &Path,
+    out_filename: &str,
+    size_mb: u64,
+    label: &str,
+    fs_type: &str,
+    passphrase: Option<&str>,
+    iso_rel_path: Option<&str>,
+    persistence_conf: Option<&str>,
+    mut on_progress: F,
+) -> Result<String, String>
+where
+    F: FnMut(u8, &str),
+{
+    if size_mb < 64 {
+        return Err("Persistence size must be at least 64 MB.".to_string());
+    }
+    let clean_name = validate_safe_filename(out_filename.trim().trim_start_matches('/'))
+        .map_err(|e| e.to_string())?;
+    check_fat32_4gb_limit(usb_root, size_mb)?;
+    let want_encrypted = passphrase.is_some_and(|p| !p.is_empty());
+    let dest_path = usb_root.join(&clean_name);
+    on_progress(12, &format!("Preparing {clean_name} ({size_mb} MB)..."));
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(pass) = passphrase.filter(|p| !p.is_empty()) {
+            if pass.len() < 4 {
+                return Err("Encryption passphrase must be at least 4 characters.".to_string());
+            }
+            if !installer_script.exists() {
+                return Err(format!(
+                    "Persistence helper script missing at {}",
+                    installer_script.display()
+                ));
+            }
+            let _ = validate_fs_type(fs_type)?;
+            let mut args = vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "cd /tmp && exec bash \"$@\"".to_string(),
+                "bootloom-persist".to_string(),
+                installer_script.to_string_lossy().into_owned(),
+                "-s".to_string(),
+                size_mb.to_string(),
+                "-t".to_string(),
+                fs_type.to_string(),
+                "-l".to_string(),
+                label.to_string(),
+                "-o".to_string(),
+                dest_path.to_string_lossy().into_owned(),
+                "-e".to_string(),
+            ];
+            if let Some(cfg) = persistence_conf.filter(|c| !c.is_empty()) {
+                args.push("-c".to_string());
+                args.push(cfg.to_string());
+            }
+
+            on_progress(35, "Allocating & encrypting LUKS2 persistence via CreatePersistentImg.sh...");
+            let mut child = Command::new("pkexec")
+                .args(&args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("Failed to run CreatePersistentImg.sh via pkexec: {e}"))?;
+
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin
+                    .write_all(format!("{pass}\n").as_bytes())
+                    .map_err(|e| e.to_string())?;
+            }
+            let out = child.wait_with_output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Err(if !err.is_empty() { err } else { msg });
+            }
+            on_progress(88, "Finalizing LUKS2 persistence image...");
+        } else {
+            on_progress(35, &format!("Allocating & formatting {fs_type} persistence ({size_mb} MB)..."));
+            create_persistence_file(&dest_path, size_mb, label, fs_type)?;
+            on_progress(88, "Updating ventoy.json persistence links...");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (installer_script, persistence_conf);
+        if want_encrypted {
+            return Err(
+                "LUKS2 encrypted persistence requires a Linux host (`cryptsetup`); refusing to create an unencrypted persistence image when a passphrase was provided."
+                    .to_string(),
+            );
+        }
+        create_persistence_file(&dest_path, size_mb, label, fs_type)?;
+    }
+
+    // Link persistence image to the target ISO in /ventoy/ventoy.json if an ISO path was specified
+    if let Some(iso) = iso_rel_path.filter(|s| !s.trim().is_empty()) {
+        let iso_norm = if iso.starts_with('/') {
+            iso.to_string()
+        } else {
+            format!("/{iso}")
+        };
+        let backend_norm = format!("/{clean_name}");
+        let ventoy_dir = usb_root.join("ventoy");
+        std::fs::create_dir_all(&ventoy_dir).map_err(|e| e.to_string())?;
+        let vjson_path = ventoy_dir.join("ventoy.json");
+
+        let mut root_val: Value = if vjson_path.exists() {
+            let txt = std::fs::read_to_string(&vjson_path).unwrap_or_default();
+            serde_json::from_str(&txt).unwrap_or_else(|_| json!({}))
+        } else {
+            json!({})
+        };
+
+        let obj = root_val
+            .as_object_mut()
+            .ok_or_else(|| "Invalid ventoy.json root".to_string())?;
+        let arr = obj
+            .entry("persistence")
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .ok_or_else(|| "Invalid persistence array in ventoy.json".to_string())?;
+
+        arr.retain(|entry| entry.get("image").and_then(|v| v.as_str()) != Some(&iso_norm));
+        arr.push(json!({
+            "image": iso_norm,
+            "backend": [backend_norm]
+        }));
+
+        let pretty = serde_json::to_string_pretty(&root_val).map_err(|e| e.to_string())?;
+        std::fs::write(&vjson_path, pretty).map_err(|e| e.to_string())?;
+    }
+
+    on_progress(100, "Persistence ready");
+    Ok(format!(
+        "Created {} persistence ({} MB, {}) at {}",
+        if want_encrypted { "LUKS2 encrypted" } else { "standard" },
+        size_mb,
+        label,
+        dest_path.display()
+    ))
+}
+
+/// Extend (or shrink ext2/3/4) an existing `.dat` persistence file by `delta_mb` megabytes.
+pub fn extend_bootloom_persistence(
+    extend_script: &Path,
+    dat_path: &Path,
+    delta_mb: i64,
+) -> Result<String, String> {
+    if delta_mb == 0 {
+        return Err("Specify a non-zero resize delta in MB.".to_string());
+    }
+    if !dat_path.is_file() {
+        return Err(format!(
+            "Persistence file does not exist: {}",
+            dat_path.display()
+        ));
+    }
+    if delta_mb > 0 {
+        if let Ok(meta) = std::fs::metadata(dat_path) {
+            let new_mb = (meta.len() / (1024 * 1024)).saturating_add(delta_mb as u64);
+            check_fat32_4gb_limit(dat_path, new_mb)?;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if !extend_script.exists() {
+            return Err(format!(
+                "ExtendPersistentImg.sh helper missing at {}",
+                extend_script.display()
+            ));
+        }
+        let args = [
+            "sh".to_string(),
+            "-c".to_string(),
+            "cd /tmp && exec bash \"$@\"".to_string(),
+            "bootloom-extend".to_string(),
+            extend_script.to_string_lossy().into_owned(),
+            dat_path.to_string_lossy().into_owned(),
+            delta_mb.to_string(),
+        ];
+        let out = Command::new("pkexec")
+            .args(&args)
+            .output()
+            .map_err(|e| format!("Failed to invoke pkexec ExtendPersistentImg.sh: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Err(if !err.is_empty() { err } else { msg });
+        }
+        let action = if delta_mb > 0 { "Extended" } else { "Shrunk" };
+        Ok(format!(
+            "{action} persistence {} by {} MB",
+            dat_path.display(),
+            delta_mb.abs()
+        ))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (extend_script, delta_mb);
+        Err("Resizing ext4/xfs persistence `.dat` containers requires a Linux host (`resize2fs`/`xfs_growfs`).".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_persistence_rejects_traversal_and_bad_fs() {
+        let dir = std::env::temp_dir().join(format!("bootloom_persist_t_{}", std::process::id()));
+        let err = create_bootloom_persistence(
+            &dir,
+            Path::new("/nonexistent"),
+            "../evil.dat",
+            128,
+            "casper-rw",
+            "ext4",
+            None,
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("unsafe") || err.contains("Rejected"));
+
+        assert!(validate_fs_type("btrfs").is_err());
+        assert_eq!(validate_fs_type("ext4").unwrap(), "mkfs.ext4");
+        assert_eq!(validate_fs_type("xfs").unwrap(), "mkfs.xfs");
+    }
+}

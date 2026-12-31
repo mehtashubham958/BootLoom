@@ -1,0 +1,26 @@
+{
+  "bundle": {
+    "resources": {
+      "../resources/install_and_provision.sh": "resources/install_and_provision.sh",
+      "../resources/installer/Ventoy2Disk.sh": "resources/installer/Ventoy2Disk.sh",
+      "../resources/installer/VentoyVlnk.sh": "resources/installer/VentoyVlnk.sh",
+      "../resources/installer/CreatePersistentImg.sh": "resources/installer/CreatePersistentImg.sh",
+      "../resources/installer/ExtendPersistentImg.sh": "resources/installer/ExtendPersistentImg.sh",
+      "../resources/installer/boot/*": "resources/installer/boot/",
+      "../resources/installer/tool/*.sh": "resources/installer/tool/",
+      "../resources/installer/tool/distro_gui_type.json": "resources/installer/tool/distro_gui_type.json",
+      "../resources/installer/tool/aarch64/*": "resources/installer/tool/aarch64/",
+      "../resources/installer/tool/i386/*": "resources/installer/tool/i386/",
+      "../resources/installer/tool/mips64el/*": "resources/installer/tool/mips64el/",
+      "../resources/installer/tool/x86_64/ash": "resources/installer/tool/x86_64/ash",
+      "../resources/installer/tool/x86_64/hexdump": "resources/installer/tool/x86_64/hexdump",
+      "../resources/installer/tool/x86_64/mkexfatfs": "resources/installer/tool/x86_64/mkexfatfs",
+      "../resources/installer/tool/x86_64/mkexfatfs_static": "resources/installer/tool/x86_64/mkexfatfs_static",
+      "../resources/installer/tool/x86_64/mount.exfat-fuse": "resources/installer/tool/x86_64/mount.exfat-fuse",
+      "../resources/installer/tool/x86_64/vlnk": "resources/installer/tool/x86_64/vlnk",
+      "../resources/installer/tool/x86_64/vtoycli": "resources/installer/tool/x86_64/vtoycli",
+      "../resources/installer/tool/x86_64/vtoygpt": "resources/installer/tool/x86_64/vtoygpt",
+      "../resources/installer/tool/x86_64/xzcat": "resources/installer/tool/x86_64/xzcat"
+    }
+  }
+}

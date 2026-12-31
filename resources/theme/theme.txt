@@ -1,0 +1,51 @@
+desktop-image: "background.png"
+desktop-color: "#0b0f17"
+title-text: " "
+title-color: "#e6ebf2"
+message-color: "#9ca3af"
+
+terminal-box: "terminal_box_*.png"
+
++ boot_menu {
+  left = 10%
+  width = 80%
+  top = 29%
+  height = 55%
+
+  menu_pixmap_style = "menu_*.png"
+
+  item_color = "#cbd5e1"
+  item_height = 32
+  item_spacing = 2
+  item_padding = 4
+
+  selected_item_color = "#10b981"
+  selected_item_pixmap_style = "select_*.png"
+
+  item_icon_space = 4
+
+  scrollbar = true
+  scrollbar_width = 10
+  scrollbar_thumb = "slider_*.png"
+}
+
++ progress_bar {
+  id = "__timeout__"
+  text = "@TIMEOUT_NOTIFICATION_SHORT@"
+
+  left = 85%
+  width = 12%
+  top = 90%
+
+  text_color = "#10b981"
+  bar_style = "*"
+  highlight_style = "*"
+}
+
++ hbox {
+  left = 10%
+  top = 92%
+  width = 80%
+  height = 24
+  + label { text = "@VTOY_HOTKEY_TIP@" color = "#8490a3" align = "left" }
+}

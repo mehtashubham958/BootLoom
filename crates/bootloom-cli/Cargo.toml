@@ -1,0 +1,9 @@
+[package]
+name = "bootloom-cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bootloom-core = { path = "../bootloom-core" }
+crossterm = "0.28"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
