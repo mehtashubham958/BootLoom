@@ -105,6 +105,11 @@ fn open_physical_drive(phy_num: u32) -> Result<OwnedHandle, String> {
     };
     if h == INVALID_HANDLE_VALUE {
         let err = unsafe { GetLastError() };
+        if err == 5 {
+            return Err(format!(
+                "Access denied opening {path} (Win32 error 5). Please run BootLoom as Administrator."
+            ));
+        }
         return Err(format!("CreateFileW({path}) failed (Win32 error {err})"));
     }
     Ok(OwnedHandle(h))
