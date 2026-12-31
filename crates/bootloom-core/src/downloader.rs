@@ -536,7 +536,10 @@ pub fn maybe_extract_compressed_image(archive_path: &Path) -> Result<(PathBuf, b
                 if !entry.is_file() {
                     continue;
                 }
-                let elower = entry.name().to_ascii_lowercase();
+                let Ok(ename) = entry.name() else {
+                    continue;
+                };
+                let elower = ename.to_ascii_lowercase();
                 if elower.ends_with(".iso") || elower.ends_with(".img") || elower.ends_with(".vhd") {
                     picked_idx = Some(i);
                     break;
@@ -553,7 +556,10 @@ pub fn maybe_extract_compressed_image(archive_path: &Path) -> Result<(PathBuf, b
         let entry = zip.by_index(idx).map_err(|e| {
             DownloadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
         })?;
-        let raw_leaf = Path::new(entry.name())
+        let ename = entry.name().map_err(|e| {
+            DownloadError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })?;
+        let raw_leaf = Path::new(ename.as_ref())
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("extracted.iso");
