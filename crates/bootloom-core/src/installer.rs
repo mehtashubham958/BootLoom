@@ -111,24 +111,57 @@ where
             .await
             .map_err(|e| format!("Windows bootloader verification failed: {e}"))?;
 
-            let zp = zip_path.display().to_string().replace('\'', "''");
-            let wd = win_dir.display().to_string().replace('\'', "''");
-            let ps_extract = format!(
-                "$ErrorActionPreference='Stop'; \
-Expand-Archive -Path '{zp}' -DestinationPath '{wd}' -Force; \
-$sub = Get-ChildItem -Path '{wd}' -Directory -Filter 'ventoy-*' | Select-Object -First 1; \
-if ($sub) {{ Copy-Item -Path \"$($sub.FullName)\\*\" -Destination '{wd}' -Recurse -Force }}"
-            );
-            let ex_out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-Command", &ps_extract])
-                .output()
-                .map_err(|e| format!("Failed to extract Windows bootloader assets: {e}"))?;
+            // Extract using Rust's `zip` crate (avoids flaky PowerShell Expand-Archive)
+            let zp_clone = zip_path.clone();
+            let wd_clone = win_dir.clone();
+            tokio::task::spawn_blocking(move || -> Result<(), String> {
+                let file = std::fs::File::open(&zp_clone)
+                    .map_err(|e| format!("Failed to open downloaded Ventoy zip: {e}"))?;
+                let mut archive = zip::ZipArchive::new(file)
+                    .map_err(|e| format!("Invalid Ventoy zip archive: {e}"))?;
+                for i in 0..archive.len() {
+                    let mut entry = archive
+                        .by_index(i)
+                        .map_err(|e| format!("Zip entry read error: {e}"))?;
+                    let Some(enclosed) = entry.enclosed_name() else {
+                        continue;
+                    };
+                    // Strip leading `ventoy-*/` directory so Ventoy2Disk_X64.exe sits in win_dir
+                    let mut comps = enclosed.components();
+                    let first = comps.next();
+                    let rel = match first {
+                        Some(std::path::Component::Normal(s))
+                            if s.to_string_lossy().starts_with("ventoy-") =>
+                        {
+                            comps.as_path().to_path_buf()
+                        }
+                        _ => enclosed.to_path_buf(),
+                    };
+                    if rel.as_os_str().is_empty() {
+                        continue;
+                    }
+                    let out_path = wd_clone.join(&rel);
+                    if entry.is_dir() {
+                        std::fs::create_dir_all(&out_path)
+                            .map_err(|e| format!("Failed to create dir {}: {e}", out_path.display()))?;
+                    } else {
+                        if let Some(parent) = out_path.parent() {
+                            std::fs::create_dir_all(parent)
+                                .map_err(|e| format!("Failed to create parent dir: {e}"))?;
+                        }
+                        let mut out_file = std::fs::File::create(&out_path)
+                            .map_err(|e| format!("Failed to create {}: {e}", out_path.display()))?;
+                        std::io::copy(&mut entry, &mut out_file)
+                            .map_err(|e| format!("Failed to write {}: {e}", out_path.display()))?;
+                    }
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| format!("Unpack task join error: {e}"))??;
             let _ = std::fs::remove_file(&zip_path);
-            if !ex_out.status.success() || !win_dir.join("Ventoy2Disk_X64.exe").exists() {
-                return Err(format!(
-                    "Failed to unpack verified Windows installer assets: {}",
-                    String::from_utf8_lossy(&ex_out.stderr).trim()
-                ));
+            if !win_dir.join("Ventoy2Disk_X64.exe").exists() {
+                return Err("Failed to unpack verified Windows installer assets: Ventoy2Disk_X64.exe missing after extraction.".to_string());
             }
         }
         win_dir
