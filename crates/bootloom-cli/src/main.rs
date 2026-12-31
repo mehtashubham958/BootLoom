@@ -105,10 +105,114 @@ async fn main() {
     }
 }
 
+#[cfg(unix)]
+fn build_terminal_launchers(exe_path: &str, desktop_env: &str) -> Vec<(String, Vec<String>)> {
+    let mut cands: Vec<(String, Vec<String>)> = Vec::new();
+    let d_upper = desktop_env.to_ascii_uppercase();
+    if d_upper.contains("KDE") {
+        cands.push((
+            "konsole".into(),
+            vec!["-e".into(), exe_path.into(), "tui".into()],
+        ));
+    } else if d_upper.contains("GNOME") {
+        cands.push((
+            "ptyxis".into(),
+            vec!["--".into(), exe_path.into(), "tui".into()],
+        ));
+        cands.push((
+            "kgx".into(),
+            vec!["-e".into(), exe_path.into(), "tui".into()],
+        ));
+        cands.push((
+            "gnome-terminal".into(),
+            vec!["--".into(), exe_path.into(), "tui".into()],
+        ));
+    } else if d_upper.contains("XFCE") {
+        cands.push((
+            "xfce4-terminal".into(),
+            vec!["-x".into(), exe_path.into(), "tui".into()],
+        ));
+    }
+    for (bin, prefix) in [
+        ("x-terminal-emulator", vec!["-e"]),
+        ("konsole", vec!["-e"]),
+        ("ptyxis", vec!["--"]),
+        ("kgx", vec!["-e"]),
+        ("gnome-terminal", vec!["--"]),
+        ("xfce4-terminal", vec!["-x"]),
+        ("alacritty", vec!["-e"]),
+        ("kitty", vec![]),
+        ("wezterm", vec!["start", "--"]),
+        ("foot", vec![]),
+        ("xterm", vec!["-e"]),
+    ] {
+        let mut args: Vec<String> = prefix.into_iter().map(str::to_string).collect();
+        args.push(exe_path.to_string());
+        args.push("tui".to_string());
+        cands.push((bin.to_string(), args));
+    }
+    cands
+}
+
+fn try_spawn_terminal_tui() -> bool {
+    if std::env::var_os("BOOTLOOM_TUI_SPAWNED").is_some() {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let exe_str = exe.to_string_lossy().into_owned();
+
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return false;
+        }
+        let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+        for (term, targs) in build_terminal_launchers(&exe_str, &desktop) {
+            if std::process::Command::new(&term)
+                .args(&targs)
+                .env("BOOTLOOM_TUI_SPAWNED", "1")
+                .spawn()
+                .is_ok()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "tell application \"Terminal\" to do script \"BOOTLOOM_TUI_SPAWNED=1 '{}' tui\"\ntell application \"Terminal\" to activate",
+            exe_str.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .spawn()
+            .is_ok()
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "BootLoom CLI", &exe_str, "tui"])
+            .env("BOOTLOOM_TUI_SPAWNED", "1")
+            .spawn()
+            .is_ok()
+    }
+}
+
 async fn run_cli(args: &[String]) -> i32 {
-    if args.is_empty() && io::stdin().is_terminal() && io::stdout().is_terminal() {
-        tui::run_tui().await;
-        return 0;
+    if args.is_empty() {
+        if io::stdin().is_terminal() && io::stdout().is_terminal() {
+            tui::run_tui().await;
+            return 0;
+        }
+        if !io::stdin().is_terminal() && !io::stdout().is_terminal() && try_spawn_terminal_tui() {
+            return 0;
+        }
     }
     match args.first().map(String::as_str) {
         Some("tui") => {
@@ -697,5 +801,12 @@ mod tests {
         assert_eq!(run_cli(&un_args).await, 0);
         assert_eq!(banner::logo_lines().len(), 6);
         assert!(banner::progress_bar(50, 10).contains("50%"));
+
+        #[cfg(unix)]
+        {
+            let kde = build_terminal_launchers("/tmp/bootloom-cli", "KDE");
+            assert_eq!(kde[0].0, "konsole");
+            assert_eq!(kde[0].1, vec!["-e", "/tmp/bootloom-cli", "tui"]);
+        }
     }
 }
