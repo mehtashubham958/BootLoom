@@ -58,12 +58,60 @@ pub fn create_persistence_file(
         #[cfg(target_os = "windows")]
         {
             let win_path = dest_path.to_string_lossy().into_owned();
-            let path_out = Command::new("wsl")
+            // 1. Pre-built ext4 persistence template (zero WSL required)
+            if fs_type == "ext4" {
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(base) = exe.parent() {
+                        let tmpl_dir = base.join("resources").join("persistence-templates");
+                        let raw_tmpl = tmpl_dir.join(format!("persistence_ext4_{size_mb}MB.dat"));
+                        let xz_tmpl = tmpl_dir.join(format!("persistence_ext4_{size_mb}MB.dat.xz"));
+                        if raw_tmpl.is_file() {
+                            std::fs::copy(&raw_tmpl, dest_path)
+                                .map_err(|e| format!("Failed to copy persistence template: {e}"))?;
+                            return Ok(());
+                        }
+                        if xz_tmpl.is_file() {
+                            if let Ok(f_in) = std::fs::File::open(&xz_tmpl) {
+                                let mut reader = std::io::BufReader::new(f_in);
+                                if let Ok(mut f_out) = std::fs::File::create(dest_path) {
+                                    if lzma_rs::xz_decompress(&mut reader, &mut f_out).is_ok() {
+                                        return Ok(());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Native mke2fs.exe backup (bundled in resources/tools/ or on PATH)
+            if fs_type == "ext4" {
+                let mut mke2fs_cands: Vec<std::path::PathBuf> = Vec::new();
+                if let Ok(exe) = std::env::current_exe() {
+                    if let Some(base) = exe.parent() {
+                        mke2fs_cands.push(base.join("resources").join("tools").join("mke2fs.exe"));
+                    }
+                }
+                mke2fs_cands.push(std::path::PathBuf::from("mke2fs.exe"));
+                for bin in mke2fs_cands {
+                    let out = crate::drives::hidden_command(&bin.to_string_lossy())
+                        .args(["-t", "ext4", "-F", "-L", &clean_label, &win_path])
+                        .output();
+                    if let Ok(res) = out {
+                        if res.status.success() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+
+            // 3. WSL fallback (hidden window)
+            let path_out = crate::drives::hidden_command("wsl")
                 .args(["-e", "wslpath", "-u", &win_path])
                 .output()
                 .map_err(|e| {
                     let _ = std::fs::remove_file(dest_path);
-                    format!("Formatting {fs_type} persistence on Windows requires WSL ({e}). Run `wsl --install` or create persistence on Linux.")
+                    format!("No persistence template or mke2fs.exe found, and WSL is unavailable ({e}). Run `wsl --install` or create persistence on Linux.")
                 })?;
             if !path_out.status.success() {
                 let _ = std::fs::remove_file(dest_path);
@@ -79,7 +127,7 @@ pub fn create_persistence_file(
                 let _ = std::fs::remove_file(dest_path);
                 return Err("WSL returned empty Linux path for persistence file.".to_string());
             }
-            let out = Command::new("wsl")
+            let out = crate::drives::hidden_command("wsl")
                 .args(["-e", mkfs, "-F", "-L", &clean_label, &wsl_path])
                 .output()
                 .map_err(|e| {
