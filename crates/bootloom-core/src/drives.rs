@@ -203,6 +203,18 @@ pub fn encode_ps_utf16le_base64(script: &str) -> String {
     out
 }
 
+/// Build a `Command` that suppresses console windows (`CREATE_NO_WINDOW`) on Windows.
+pub fn hidden_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
 /// Run an elevated PowerShell script via `-Verb RunAs -EncodedCommand`, capturing errors across UAC boundary.
 #[cfg(target_os = "windows")]
 pub fn run_elevated_powershell(
@@ -228,9 +240,9 @@ try {{\n{script}\n}} catch {{\n\
         None => String::new(),
     };
     let runner = format!(
-        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath 'powershell'{wd_part} -ArgumentList '-NoProfile', '-EncodedCommand', '{encoded}' -Verb RunAs -Wait -PassThru -ErrorAction Stop; if ($null -eq $p -or $null -eq $p.ExitCode) {{ exit 1 }}; exit $p.ExitCode"
+        "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath 'powershell'{wd_part} -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', '{encoded}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop; if ($null -eq $p -or $null -eq $p.ExitCode) {{ exit 1 }}; exit $p.ExitCode"
     );
-    let out = Command::new("powershell")
+    let out = hidden_command("powershell")
         .args(["-NoProfile", "-Command", &runner])
         .output()
         .map_err(|e| format!("Failed to invoke elevated PowerShell: {e}"))?;
@@ -565,7 +577,7 @@ Get-Disk | Where-Object { $_.BusType -eq 'USB' -and -not $_.IsSystem -and -not $
   $vols = @(Get-Partition -DiskNumber $d.Number | Get-Volume | Where-Object { $_.DriveLetter } | ForEach-Object { \"$($_.DriveLetter):\\\\\" }); \
   [PSCustomObject]@{ Number = $d.Number; FriendlyName = $d.FriendlyName; Size = $d.Size; Serial = if ($d.SerialNumber) { $d.SerialNumber } else { $d.UniqueId }; Mounts = $vols } \
 } | ConvertTo-Json -Depth 3";
-    let out = Command::new("powershell")
+    let out = hidden_command("powershell")
         .args(["-NoProfile", "-Command", ps_cmd])
         .output()?;
     if !out.status.success() || out.stdout.is_empty() {
@@ -661,7 +673,7 @@ Get-Partition | Where-Object { $_.PartitionNumber -gt 0 } | ForEach-Object { \
     Label = if ($v.FileSystemLabel) { $v.FileSystemLabel } else { '' } \
   } \
 } | ConvertTo-Json";
-        let Ok(out) = Command::new("powershell").args(["-NoProfile", "-Command", ps]).output() else {
+        let Ok(out) = hidden_command("powershell").args(["-NoProfile", "-Command", ps]).output() else {
             return Vec::new();
         };
         #[derive(Deserialize)]

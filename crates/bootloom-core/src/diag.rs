@@ -228,7 +228,7 @@ $nics = @(Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -or $_.MacAddress }
   nics = $nics
 } | ConvertTo-Json -Depth 3
 "#;
-        if let Ok(out) = Command::new("powershell")
+        if let Ok(out) = crate::drives::hidden_command("powershell")
             .args(["-NoProfile", "-Command", ps])
             .output()
         {

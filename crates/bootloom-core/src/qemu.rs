@@ -314,7 +314,7 @@ pub fn launch_qemu_with_options(opts: &QemuLaunchOptions) -> Result<Child, Strin
         let runner = format!(
             "$ErrorActionPreference = 'Stop'; $p = Start-Process -FilePath '{exe_q}' -ArgumentList @({ps_args}) -Verb RunAs -Wait -PassThru -ErrorAction Stop; if ($null -eq $p -or $null -eq $p.ExitCode) {{ exit 1 }}; exit $p.ExitCode"
         );
-        let mut cmd = Command::new("powershell");
+        let mut cmd = crate::drives::hidden_command("powershell");
         cmd.args(["-NoProfile", "-Command", &runner]);
         return spawn_and_verify_qemu(cmd, "elevated QEMU");
     }

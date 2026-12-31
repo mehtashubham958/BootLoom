@@ -723,7 +723,7 @@ pub fn query_mount_fstype(mount_path: &Path) -> Option<String> {
         let ps = format!(
             "$r = [System.IO.Path]::GetPathRoot('{q}').TrimEnd('\\'); if ($r.EndsWith(':')) {{ $r = $r.TrimEnd(':') }}; (Get-Volume -DriveLetter $r -ErrorAction SilentlyContinue).FileSystem"
         );
-        let out = Command::new("powershell")
+        let out = crate::drives::hidden_command("powershell")
             .args(["-NoProfile", "-Command", &ps])
             .output()
             .ok()?;
@@ -790,7 +790,7 @@ pub fn available_space_bytes(mount: &Path) -> Option<u64> {
         let ps = format!(
             "$p = [System.IO.Path]::GetPathRoot('{q}'); [System.IO.DriveInfo]::new($p).AvailableFreeSpace"
         );
-        let out = Command::new("powershell")
+        let out = crate::drives::hidden_command("powershell")
             .args(["-NoProfile", "-Command", &ps])
             .output()
             .ok()?;
@@ -857,7 +857,7 @@ try {{ \
   if ($m) {{ Dismount-DiskImage -ImagePath $src -ErrorAction SilentlyContinue }} \
 }}"
         );
-        let out = Command::new("powershell")
+        let out = crate::drives::hidden_command("powershell")
             .args(["-NoProfile", "-Command", &ps])
             .output()
             .map_err(|e| format!("Failed running dism /Get-WimInfo: {e}"))?;

@@ -304,7 +304,7 @@ Update-Disk -Number {phy_num}"
             "$p = Start-Process -FilePath 'powershell' -ArgumentList '-NoProfile', '-Command', '{}' -Verb RunAs -Wait -PassThru; exit $p.ExitCode",
             ps.replace('\'', "''")
         );
-        let out = Command::new("powershell")
+        let out = crate::drives::hidden_command("powershell")
             .args(["-NoProfile", "-Command", &runner])
             .output()
             .map_err(|e| format!("Failed to reclaim Windows scratch space: {e}"))?;
