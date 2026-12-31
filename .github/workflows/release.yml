@@ -66,6 +66,20 @@ jobs:
           cp -r ventoy-tmp/ventoy-*/* resources/installer-win/
           rm -rf ventoy-win.zip ventoy-tmp
           ls -la resources/installer-win/
+      - name: Bundle minimal QEMU (x86_64 + OVMF + SeaBIOS) on Windows
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          choco install qemu -y --no-progress
+          QSRC="/c/Program Files/qemu"
+          rm -rf resources/qemu && mkdir -p resources/qemu/share
+          cp "$QSRC/qemu-system-x86_64.exe" resources/qemu/
+          cp "$QSRC"/*.dll resources/qemu/ || true
+          for f in edk2-x86_64-code.fd edk2-i386-vars.fd bios-256k.bin bios.bin vgabios-stdvga.bin vgabios-virtio.bin efi-e1000.rom efi-virtio.rom kvmvapic.bin linuxboot_dma.bin; do
+            [ -f "$QSRC/share/$f" ] && cp "$QSRC/share/$f" resources/qemu/share/ || true
+          done
+          ls -lh resources/qemu/
       - name: Build CLI (macOS universal)
         if: matrix.os == 'macos-latest'
         run: |
@@ -139,5 +153,6 @@ jobs:
           [ -f target/release/WebView2Loader.dll ] && cp target/release/WebView2Loader.dll "$STAGE/" || true
           cp -r resources/theme "$STAGE/resources/"
           cp -r resources/installer-win "$STAGE/resources/"
+          [ -d resources/qemu ] && cp -r resources/qemu "$STAGE/resources/" || true
           python3 -m zipfile -c "$PORTABLE_ZIP" portable-stage/*
           gh release upload "$GITHUB_REF_NAME" "$PORTABLE_ZIP" --clobber

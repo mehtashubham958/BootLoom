@@ -11,6 +11,18 @@ pub struct QemuLaunchOptions {
 }
 
 pub fn find_qemu_binary() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(base) = exe.parent() {
+            #[cfg(target_os = "windows")]
+            let bundled = base.join("resources").join("qemu").join("qemu-system-x86_64.exe");
+            #[cfg(not(target_os = "windows"))]
+            let bundled = base.join("resources").join("qemu").join("qemu-system-x86_64");
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+    }
+
     #[cfg(target_os = "windows")]
     let candidates: &[&str] = &[
         "qemu-system-x86_64.exe",
