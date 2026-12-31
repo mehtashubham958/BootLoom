@@ -187,7 +187,9 @@ sync
             "if (-not (Get-Command Enable-BitLocker -ErrorAction SilentlyContinue)) {{ \
   throw 'BitLocker cmdlets unavailable on this Windows edition (Pro/Enterprise required for encrypted VHD vaults).' \
 }}; \
-$vhdPath = '{vhd_sq}'; \
+$vhdPath = [IO.Path]::GetFullPath('{vhd_sq}'); \
+$vhdParent = Split-Path -Parent $vhdPath; \
+if ($vhdParent -and -not (Test-Path $vhdParent)) {{ New-Item -ItemType Directory -Force -Path $vhdParent | Out-Null }}; \
 $dp = \"create vdisk file=`\"$vhdPath`\" maximum={size_mb} type=expandable`r`nselect vdisk file=`\"$vhdPath`\"`r`nattach vdisk`r`nconvert gpt`r`ncreate partition primary`r`nformat fs=ntfs label=`\"BootLoomVault`\" quick`r`nassign`r`n\"; \
 $dpFile = Join-Path $env:TEMP ('bl_vhd_' + $PID + '.txt'); \
 [IO.File]::WriteAllText($dpFile, $dp); \
