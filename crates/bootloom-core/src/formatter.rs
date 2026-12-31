@@ -223,13 +223,24 @@ sync\n"
             PartitionScheme::Gpt => "GPT",
             PartitionScheme::Mbr => "MBR",
         };
+        let mbr_type = if matches!((scheme, fs), (PartitionScheme::Mbr, FormatFs::Fat32)) {
+            " -MbrType FAT32"
+        } else {
+            ""
+        };
         let guard = binding.windows_revalidation_ps(phy_num);
         let ps = format!(
-            "{guard} \
+            "$ErrorActionPreference = 'Stop'; \
+{guard} \
 Clear-Disk -Number {phy_num} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue; \
+Start-Sleep -Milliseconds 500; \
 Initialize-Disk -Number {phy_num} -PartitionStyle {style} -Confirm:$false; \
-$p = New-Partition -DiskNumber {phy_num} -UseMaximumSize -AssignDriveLetter; \
-Format-Volume -Partition $p -FileSystem {win_fs} -NewFileSystemLabel '{}' -Confirm:$false",
+Start-Sleep -Milliseconds 500; \
+Update-Disk -Number {phy_num} -ErrorAction SilentlyContinue; \
+$p = New-Partition -DiskNumber {phy_num} -UseMaximumSize -AssignDriveLetter{mbr_type}; \
+Start-Sleep -Milliseconds 500; \
+if (-not $p.DriveLetter) {{ $p | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction SilentlyContinue; $p = Get-Partition -DiskNumber {phy_num} -PartitionNumber $p.PartitionNumber }}; \
+Format-Volume -Partition $p -FileSystem {win_fs} -NewFileSystemLabel '{}' -Force -Confirm:$false",
             safe_label.replace('\'', "''")
         );
         crate::drives::run_elevated_powershell(&ps, None)
