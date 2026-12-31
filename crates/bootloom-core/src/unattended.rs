@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -583,6 +584,43 @@ reboot{post_cmd}
         pass_opts = pass_opts,
         post_cmd = post_cmd
     )
+}
+
+/// Write generated unattended script (`windows` / `ubuntu` / `kickstart`) to `/ventoy/` and optionally link to an ISO in `ventoy.json`.
+pub fn write_unattended_to_usb(
+    usb_root: &Path,
+    kind: &str,
+    content: &str,
+    iso_rel_path: Option<&str>,
+) -> Result<String, String> {
+    let ventoy_dir = usb_root.join("ventoy");
+    std::fs::create_dir_all(&ventoy_dir).map_err(|e| e.to_string())?;
+
+    let filename = match kind {
+        "windows" => "autounattend.xml",
+        "ubuntu" => "user-data",
+        _ => "ks.cfg",
+    };
+    let dest = ventoy_dir.join(filename);
+    std::fs::write(&dest, content).map_err(|e| e.to_string())?;
+
+    if let Some(iso) = iso_rel_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let iso_norm = if iso.starts_with('/') {
+            iso.to_string()
+        } else {
+            format!("/{iso}")
+        };
+        let tmpl_norm = format!("/ventoy/{filename}");
+        let mut cfg = crate::config::BootLoomConfig::load_from_drive(usb_root);
+        cfg.auto_install.retain(|e| e.image != iso_norm);
+        cfg.auto_install.push(crate::config::AutoInstallEntry {
+            image: iso_norm,
+            template: vec![tmpl_norm],
+        });
+        cfg.save_to_drive(usb_root).map_err(|e| e.to_string())?;
+    }
+
+    Ok(format!("Saved {filename} to {}", ventoy_dir.display()))
 }
 
 #[cfg(test)]

@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -768,6 +770,29 @@ pub fn generate_linux_bootstrap_targeted(
         out.push('\n');
     }
     out
+}
+
+/// Save generated `post-install.ps1` and `setup.sh` scripts into `<usb_root>/BootLoom-Apps`.
+pub fn write_post_install_scripts_to_usb(
+    usb_root: &Path,
+    ps1: &str,
+    sh: &str,
+) -> Result<String, String> {
+    let apps_dir = usb_root.join("BootLoom-Apps");
+    std::fs::create_dir_all(&apps_dir).map_err(|e| format!("Cannot create BootLoom-Apps: {e}"))?;
+    let ps1_path = apps_dir.join("post-install.ps1");
+    let sh_path = apps_dir.join("setup.sh");
+    std::fs::write(&ps1_path, ps1).map_err(|e| e.to_string())?;
+    std::fs::write(&sh_path, sh).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&sh_path, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(format!(
+        "Saved post-install.ps1 & setup.sh to {}",
+        apps_dir.display()
+    ))
 }
 
 #[cfg(test)]

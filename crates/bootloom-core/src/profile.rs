@@ -143,6 +143,124 @@ impl BootLoomProfile {
     }
 }
 
+/// Export a BootLoom profile blueprint (`bootloom-profile.json` + `bootloom.yaml`), resolving present ISOs to catalog IDs.
+pub fn export_profile_to_usb(usb_root: &Path, mut profile: BootLoomProfile) -> Result<String, String> {
+    let catalog = crate::catalog::curated_catalog_effective();
+    let mut resolved_ids = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(usb_root) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                if let Some(fname) = p.file_name().and_then(|n| n.to_str()) {
+                    let lower = fname.to_lowercase();
+                    if (lower.ends_with(".iso") || lower.ends_with(".img"))
+                        && !lower.ends_with("-cidata.iso")
+                    {
+                        if let Some(cat) = catalog.iter().find(|c| {
+                            c.filename == fname
+                                || crate::catalog::effective_iso_filename(&c.filename) == fname
+                        }) {
+                            resolved_ids.push(cat.id.clone());
+                        } else {
+                            resolved_ids.push(fname.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !resolved_ids.is_empty() {
+        profile.iso_ids = resolved_ids;
+    }
+    profile.save_json(&usb_root.join("bootloom-profile.json"))?;
+    profile.save_yaml(&usb_root.join("bootloom.yaml"))?;
+    Ok(format!(
+        "Exported profile JSON + bootloom.yaml ({} ISOs, {} apps) to {}",
+        profile.iso_ids.len(),
+        profile.app_ids.len() + profile.live_pkgs.len(),
+        usb_root.display()
+    ))
+}
+
+/// Provision an entire USB drive from its saved `bootloom-profile.json` / `bootloom.yaml` blueprint.
+pub async fn provision_profile_on_usb<FStatus, FProg>(
+    usb_root: &Path,
+    mut on_status: FStatus,
+    mut on_iso_progress: FProg,
+) -> Result<(BootLoomProfile, String), String>
+where
+    FStatus: FnMut(u8, &str),
+    FProg: FnMut(crate::downloader::DownloadProgress),
+{
+    let profile = BootLoomProfile::load_any(usb_root)?;
+    on_status(5, "Restoring BootLoom config & post-install scripts...");
+    let _ = profile.config.save_to_drive(usb_root);
+
+    if !profile.app_ids.is_empty() || !profile.live_pkgs.is_empty() {
+        let ps1 = crate::bootstrap::generate_windows_bootstrap_targeted(
+            &profile.app_ids,
+            &profile.live_pkgs,
+            "",
+        );
+        let sh = crate::bootstrap::generate_linux_bootstrap_targeted(
+            &profile.app_ids,
+            &profile.live_pkgs,
+            &profile.linux_pm,
+            "",
+        );
+        let _ = crate::bootstrap::write_post_install_scripts_to_usb(usb_root, &ps1, &sh);
+    }
+
+    let catalog = crate::catalog::curated_catalog_effective();
+    let mut downloaded = 0usize;
+    let mut skipped = 0usize;
+    let mut unresolved = 0usize;
+
+    for (idx, iso_ref) in profile.iso_ids.iter().enumerate() {
+        let clean = iso_ref.trim_start_matches('/');
+        if let Some(entry) = catalog.iter().find(|c| c.id == clean || c.filename == clean) {
+            if crate::catalog::is_catalog_image_present(usb_root, entry) {
+                skipped += 1;
+                continue;
+            }
+            on_status(
+                10,
+                &format!(
+                    "Provisioning ISO {}/{}: {}...",
+                    idx + 1,
+                    profile.iso_ids.len(),
+                    entry.name
+                ),
+            );
+            crate::downloader::download_catalog_iso_verified(
+                &entry.id,
+                usb_root,
+                None,
+                None,
+                &mut on_iso_progress,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            downloaded += 1;
+        } else if usb_root.join(clean).exists() {
+            skipped += 1;
+        } else {
+            unresolved += 1;
+        }
+    }
+
+    on_status(100, "Blueprint provisioned");
+    let summary = format!(
+        "Provisioned \"{}\": {} ISO(s) downloaded, {} already on USB, {} custom skipped, {} app(s) restored",
+        profile.name,
+        downloaded,
+        skipped,
+        unresolved,
+        profile.app_ids.len() + profile.live_pkgs.len()
+    );
+    Ok((profile, summary))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -105,6 +105,69 @@ mount -o loop,ro "$RAW/dislocker-file" "$MNT" || mount -o loop "$RAW/dislocker-f
     }
 }
 
+/// Unlock & mount a LUKS / LUKS2 encrypted partition or `.img` container via `pkexec cryptsetup`.
+pub fn unlock_luks_linux(
+    device: &str,
+    mapper_name: &str,
+    mount_dir: &str,
+    passphrase: &str,
+) -> Result<String, String> {
+    if device.trim().is_empty() || passphrase.is_empty() {
+        return Err("Provide both device/image path and passphrase.".to_string());
+    }
+    let clean_mapper = if mapper_name.trim().is_empty() {
+        "bootloom_rescue"
+    } else {
+        mapper_name.trim()
+    };
+    let clean_mnt = if mount_dir.trim().is_empty() {
+        "/mnt/bootloom-rescue"
+    } else {
+        mount_dir.trim()
+    };
+    let dev = device.trim();
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let script = r#"
+set -e
+DEV="$1"
+MAPPER="$2"
+MNT="$3"
+PASS="$(cat)"
+printf "%s" "$PASS" | cryptsetup luksOpen "$DEV" "$MAPPER" -
+mkdir -p "$MNT"
+mount "/dev/mapper/$MAPPER" "$MNT"
+"#;
+        let mut child = Command::new("pkexec")
+            .args(["sh", "-c", script, "bootloom-unlock", dev, clean_mapper, clean_mnt])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to run pkexec cryptsetup: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(passphrase.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Err(if !err.is_empty() { err } else { msg });
+        }
+        Ok(format!(
+            "Unlocked {dev} as /dev/mapper/{clean_mapper} and mounted at {clean_mnt}"
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (dev, clean_mapper, clean_mnt, passphrase);
+        Err("Direct LUKS mount helper is supported on Linux hosts.".to_string())
+    }
+}
+
 /// Clear/unlock a local Windows SAM user password on Linux via `pkexec chntpw`.
 pub fn reset_windows_password_linux(sam_path: &str, username: &str) -> Result<String, String> {
     if sam_path.trim().is_empty() || username.trim().is_empty() {

@@ -29,7 +29,8 @@ pub use bootstrap::{
     curated_app_catalog, generate_linux_bootstrap, generate_linux_bootstrap_targeted,
     generate_linux_bootstrap_with_extra, generate_windows_bootstrap,
     generate_windows_bootstrap_targeted, generate_windows_bootstrap_with_extra, search_live_packages,
-    AppCatalogEntry, AppCategory, LivePackageResult, SelectedLivePkg,
+    write_post_install_scripts_to_usb, AppCatalogEntry, AppCategory, LivePackageResult,
+    SelectedLivePkg,
 };
 pub use catalog::{
     curated_catalog, curated_catalog_effective, effective_iso_filename, is_catalog_image_present,
@@ -70,25 +71,27 @@ pub use netboot::{
     bind_netboot_listener, bind_tftp_socket, serve_netboot, serve_netboot_with_assets,
     serve_netboot_with_logs, serve_tftp_with_logs, start_netboot_server,
 };
-pub use offline_cache::{index_offline_vault, CachedArtifact};
+pub use offline_cache::{
+    add_artifact_to_offline_vault, index_offline_vault, CachedArtifact,
+};
 pub use persistence::{
     create_bootloom_persistence, create_bootloom_persistence_with_progress,
     create_persistence_file, extend_bootloom_persistence,
 };
-pub use profile::BootLoomProfile;
+pub use profile::{export_profile_to_usb, provision_profile_on_usb, BootLoomProfile};
 pub use qemu::{
     find_ovmf_firmware, find_qemu_binary, install_qemu_native, launch_qemu_test,
     launch_qemu_with_options, qemu_install_command_preview, QemuLaunchOptions,
 };
 pub use rescue::{
     chntpw_reset_cmd, dislocker_unlock_cmd, luks_unlock_cmd, reset_windows_password_linux,
-    unlock_bitlocker_linux,
+    unlock_bitlocker_linux, unlock_luks_linux,
 };
 pub use theme::{apply_bootloom_theme_bundle, GrubThemeConfig};
 pub use trueflash::{create_vlnk_shortcut, reclaim_true_flash, true_flash_write};
 pub use unattended::{
     generate_autounattend_xml, generate_kickstart_cfg, generate_ubuntu_autoinstall,
-    UnattendedParams,
+    write_unattended_to_usb, UnattendedParams,
 };
 pub use vault::{create_luks_vault, create_luks_vault_with_progress};
 pub use verify::{verify_usb_flash, FlashVerifyReport, VerifyProgress};
