@@ -215,7 +215,7 @@ fn create_and_layout_single_partition(
 
     match scheme {
         PartitionScheme::Mbr => {
-            layout.PartitionStyle = PARTITION_STYLE_MBR;
+            layout.PartitionStyle = PARTITION_STYLE_MBR as u32;
             layout.Anonymous.Mbr.Signature = 0x424C_4F4D;
             part.PartitionStyle = PARTITION_STYLE_MBR;
             part.Anonymous.Mbr.PartitionType = match fs {
@@ -227,7 +227,7 @@ fn create_and_layout_single_partition(
             part.Anonymous.Mbr.RecognizedPartition = 1;
         }
         PartitionScheme::Gpt => {
-            layout.PartitionStyle = PARTITION_STYLE_GPT;
+            layout.PartitionStyle = PARTITION_STYLE_GPT as u32;
             layout.Anonymous.Gpt.StartingUsableOffset = ALIGN;
             layout.Anonymous.Gpt.UsableLength = (disk_len - 2 * ALIGN).max(ALIGN);
             layout.Anonymous.Gpt.MaxPartitionCount = 128;
