@@ -12,6 +12,7 @@
   <a href="#platform-support"><img src="https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows%20%7C%20macOS-10B981?style=flat-square" alt="Linux | Windows | macOS" /></a>
   <a href="#verified-iso-catalog"><img src="https://img.shields.io/badge/Catalog-42%20Verified%20ISOs-3B82F6?style=flat-square" alt="42 Verified ISOs" /></a>
   <a href="#internationalization"><img src="https://img.shields.io/badge/Languages-12%20(incl.%20RTL)-8B5CF6?style=flat-square" alt="12 Languages" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square" alt="GPL-3.0 License" /></a>
 </p>
 
 <p>
@@ -223,6 +224,16 @@ Bug reports, catalog link updates, translations, and pull requests are welcome. 
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && npm test && npm run build
 ```
+
+---
+
+## License & Third-Party Attribution
+
+BootLoom is open-source software licensed under the **GNU General Public License v3.0 (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE) for the full text.
+
+This project bundles and builds upon GPL-compatible upstream boot tooling, including:
+- **[Ventoy](https://github.com/ventoy/Ventoy)** (`GPL-3.0`) — bootloader layout, disk installer scripts, and persistence/vlnk helpers under `resources/installer/`.
+- **[iPXE](https://ipxe.org/)** & **[wimboot](https://ipxe.org/wimboot)** — LAN PXE/HTTP bootloaders (`ipxe.krn`, `ipxe.efi`, `wimboot`).
 
 ---
 
