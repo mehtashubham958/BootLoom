@@ -212,43 +212,7 @@ sync\n"
             .strip_prefix("\\\\.\\PhysicalDrive")
             .and_then(|s| s.parse::<u32>().ok())
             .ok_or_else(|| format!("Invalid Windows target device: {}", binding.device_id))?;
-        let win_fs = match fs {
-            FormatFs::Fat32 => "FAT32",
-            FormatFs::Exfat => "exFAT",
-            FormatFs::Ntfs => "NTFS",
-            FormatFs::Refs => "ReFS",
-            _ => return Err(format!("{fs:?} formatting requires Linux host tools.")),
-        };
-        let style = match scheme {
-            PartitionScheme::Gpt => "GPT",
-            PartitionScheme::Mbr => "MBR",
-        };
-        let mbr_type = if matches!((scheme, fs), (PartitionScheme::Mbr, FormatFs::Fat32)) {
-            " -MbrType FAT32"
-        } else {
-            ""
-        };
-        let guard = binding.windows_revalidation_ps(phy_num);
-        let ps = format!(
-            "$ErrorActionPreference = 'Stop'; \
-{guard} \
-Clear-Disk -Number {phy_num} -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue; \
-Start-Sleep -Milliseconds 500; \
-Initialize-Disk -Number {phy_num} -PartitionStyle {style} -Confirm:$false; \
-Start-Sleep -Milliseconds 500; \
-Update-Disk -Number {phy_num} -ErrorAction SilentlyContinue; \
-$p = New-Partition -DiskNumber {phy_num} -UseMaximumSize -AssignDriveLetter{mbr_type}; \
-Start-Sleep -Milliseconds 500; \
-if (-not $p.DriveLetter) {{ $p | Add-PartitionAccessPath -AssignDriveLetter -ErrorAction SilentlyContinue; $p = Get-Partition -DiskNumber {phy_num} -PartitionNumber $p.PartitionNumber }}; \
-Format-Volume -Partition $p -FileSystem {win_fs} -NewFileSystemLabel '{}' -Force -Confirm:$false",
-            safe_label.replace('\'', "''")
-        );
-        crate::drives::run_elevated_powershell(&ps, None)
-            .map_err(|e| format!("Elevated Windows format failed: {e}"))?;
-        Ok(format!(
-            "Formatted {} ({style} + {win_fs}, label '{safe_label}')",
-            binding.device_id
-        ))
+        crate::win_disk::format_physical_drive_native(phy_num, scheme, fs, &safe_label)
     }
 
     #[cfg(target_os = "macos")]

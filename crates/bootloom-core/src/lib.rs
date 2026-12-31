@@ -21,6 +21,8 @@ pub mod unattended;
 pub mod vault;
 pub mod verify;
 pub mod watchdog;
+#[cfg(target_os = "windows")]
+pub mod win_disk;
 
 pub use batch::{
     batch_copy_to_targets, batch_copy_to_targets_with_progress, clone_bootloom_usb_dirs, CloneReport,

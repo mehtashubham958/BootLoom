@@ -272,11 +272,16 @@ if ($sub) {{ Copy-Item -Path \"$($sub.FullName)\\*\" -Destination '{wd}' -Recurs
                 .map(|a| format!("'{}'", a.replace('\'', "''")))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let _ = std::fs::remove_file(win_dir.join("cli_done.txt"));
+            let _ = std::fs::remove_file(win_dir.join("cli_log.txt"));
             let inner_ps = format!(
-                "{guard} $p = Start-Process -FilePath '{exe_q}' -ArgumentList @({arg_list}) -Wait -PassThru; if ($p.ExitCode -ne 0) {{ throw \"Ventoy2Disk_X64 exited with code $($p.ExitCode)\" }}"
+                "{guard} $p = Start-Process -FilePath '{exe_q}' -ArgumentList @({arg_list}) -WorkingDirectory '{}' -Wait -PassThru; if ($null -eq $p) {{ throw 'Ventoy2Disk_X64 failed to start' }}; if ($p.ExitCode -ne 0) {{ throw \"Ventoy2Disk_X64 exited with code $($p.ExitCode)\" }}",
+                win_dir.display().to_string().replace('\'', "''")
             );
             crate::drives::run_elevated_powershell(&inner_ps, Some(&win_dir))
                 .map_err(|e| format!("Windows installer failed: {e}"))?;
+            crate::win_disk::read_ventoy_cli_result(&win_dir)
+                .map_err(|e| format!("Windows installer did not complete: {e}"))?;
 
             on_progress(85, "Applying BootLoom theme & iPXE Netboot menu...");
             std::thread::sleep(std::time::Duration::from_secs(2));
