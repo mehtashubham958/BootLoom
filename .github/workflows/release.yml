@@ -62,7 +62,7 @@ jobs:
             test "$ACTUAL" = "$DIGEST"
           fi
           rm -rf resources/installer-win && mkdir -p resources/installer-win
-          unzip -q ventoy-win.zip -d ventoy-tmp
+          python3 -m zipfile -e ventoy-win.zip ventoy-tmp
           cp -r ventoy-tmp/ventoy-*/* resources/installer-win/
           rm -rf ventoy-win.zip ventoy-tmp
           ls -la resources/installer-win/
