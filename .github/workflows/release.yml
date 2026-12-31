@@ -103,3 +103,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release upload "$GITHUB_REF_NAME" target/release/bootloom-cli-* --clobber
+      - name: Attach portable Windows GUI EXE to GitHub Release
+        if: matrix.os == 'windows-latest' && startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          PORTABLE="target/release/BootLoom_${VERSION}_portable_x64.exe"
+          cp target/release/bootloom-app.exe "$PORTABLE"
+          gh release upload "$GITHUB_REF_NAME" "$PORTABLE" --clobber
