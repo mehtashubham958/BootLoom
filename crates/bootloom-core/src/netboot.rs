@@ -149,32 +149,62 @@ fn resolve_contained_bootable_file(root_dir: &Path, raw_req_path: &str) -> Resul
     Ok(p)
 }
 
-fn list_bootable_files(dir: &Path) -> Vec<String> {
-    let mut isos = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let p = e.path();
-            let Ok(meta) = std::fs::symlink_metadata(&p) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() || !meta.is_file() {
+fn list_bootable_files_rec(root: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let p = e.path();
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if meta.is_dir() {
+            if name.eq_ignore_ascii_case("ventoy")
+                || name.eq_ignore_ascii_case("bootloom-apps")
+                || name.eq_ignore_ascii_case("bootloom-diag")
+                || name.eq_ignore_ascii_case("bootloom-cloudinit")
+            {
                 continue;
             }
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with('.') || name.eq_ignore_ascii_case("bootloom-vault.img") {
-                    continue;
-                }
-                let lower = name.to_lowercase();
-                if lower.ends_with(".iso")
-                    || lower.ends_with(".img")
-                    || lower.ends_with(".wim")
-                    || lower.ends_with(".vhd")
-                {
-                    isos.push(name.to_string());
-                }
+            list_bootable_files_rec(root, &p, depth + 1, out);
+            continue;
+        }
+        if !meta.is_file() || name.eq_ignore_ascii_case("bootloom-vault.img") {
+            continue;
+        }
+        let lower = name.to_lowercase();
+        if lower.ends_with(".iso")
+            || lower.ends_with(".img")
+            || lower.ends_with(".wim")
+            || lower.ends_with(".vhd")
+        {
+            if let Ok(rel) = p.strip_prefix(root) {
+                let rel_str = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.push(rel_str);
             }
         }
     }
+}
+
+fn list_bootable_files(dir: &Path) -> Vec<String> {
+    let mut isos = Vec::new();
+    list_bootable_files_rec(dir, dir, 0, &mut isos);
     isos.sort();
     isos
 }
@@ -281,7 +311,11 @@ fn build_ipxe_menu(dir: &Path, port: u16, host_hdr: Option<&str>) -> String {
     }
     script.push_str("item shell iPXE Shell\nchoose target && goto ${target}\n\n");
     for (i, name) in isos.iter().enumerate() {
-        let encoded = url_encode_segment(name);
+        let encoded = name
+            .split('/')
+            .map(url_encode_segment)
+            .collect::<Vec<_>>()
+            .join("/");
         if name.to_ascii_lowercase().ends_with(".wim") {
             script.push_str(&format!(
                 ":iso_{i}\nkernel {base_url}/wimboot\ninitrd {base_url}/{encoded} boot.wim\nboot || goto shell\n\n"
@@ -300,7 +334,11 @@ fn build_html_index(dir: &Path, port: u16) -> String {
     let isos = list_bootable_files(dir);
     let mut items = String::new();
     for name in &isos {
-        let href = url_encode_segment(name);
+        let href = name
+            .split('/')
+            .map(url_encode_segment)
+            .collect::<Vec<_>>()
+            .join("/");
         let text = html_escape(name);
         items.push_str(&format!("<li><a href=\"/{href}\">{text}</a></li>\n"));
     }

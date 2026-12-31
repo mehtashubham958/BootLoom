@@ -280,14 +280,22 @@ async fn run_cli(args: &[String]) -> i32 {
             } else {
                 curated_catalog_effective()
             };
+            let mut out = std::io::stdout().lock();
             for item in list {
                 if filter.as_ref().is_some_and(|c| &item.category != c) {
                     continue;
                 }
-                println!(
-                    "{:<16} [{:?}] {} ({}) — {} GB",
-                    item.id, item.category, item.name, item.version, item.size_hint_gb
-                );
+                if std::io::Write::write_fmt(
+                    &mut out,
+                    format_args!(
+                        "{:<16} [{:?}] {} ({}) — {} GB\n",
+                        item.id, item.category, item.name, item.version, item.size_hint_gb
+                    ),
+                )
+                .is_err()
+                {
+                    break;
+                }
             }
             0
         }
@@ -709,8 +717,19 @@ async fn run_cli(args: &[String]) -> i32 {
             let sub = args.get(1).map(String::as_str).unwrap_or("list");
             match sub {
                 "list" => {
+                    let mut out = std::io::stdout().lock();
                     for app in curated_app_catalog() {
-                        println!("{:<14} [{:?}] {} — {}", app.id, app.category, app.name, app.description);
+                        if std::io::Write::write_fmt(
+                            &mut out,
+                            format_args!(
+                                "{:<14} [{:?}] {} — {}\n",
+                                app.id, app.category, app.name, app.description
+                            ),
+                        )
+                        .is_err()
+                        {
+                            break;
+                        }
                     }
                     0
                 }
@@ -721,8 +740,16 @@ async fn run_cli(args: &[String]) -> i32 {
                     };
                     match search_live_packages(q, pm).await {
                         Ok(res) => {
+                            let mut out = std::io::stdout().lock();
                             for p in res {
-                                println!("[{}] {:<32} {:<10} {}", p.source, p.id, p.version, p.name);
+                                if std::io::Write::write_fmt(
+                                    &mut out,
+                                    format_args!("[{}] {:<32} {:<10} {}\n", p.source, p.id, p.version, p.name),
+                                )
+                                .is_err()
+                                {
+                                    break;
+                                }
                             }
                             0
                         }
@@ -1055,13 +1082,15 @@ async fn run_cli(args: &[String]) -> i32 {
                 }
             };
             println!("BootLoom Netboot HTTP listening on 0.0.0.0:{port} serving {}", dir.display());
+            let mut _tx_stop_t_keep = None;
             if tftp_port > 0 {
                 match bind_tftp_socket(tftp_port).await {
                     Ok(sk) => {
                         let dir2 = dir.clone();
                         let krn = assets_dir.as_ref().map(|d| d.join("ipxe.krn")).filter(|p| p.is_file());
                         let tx2 = tx_log.clone();
-                        let (_tx_stop_t, rx_stop_t) = oneshot::channel();
+                        let (tx_stop_t, rx_stop_t) = oneshot::channel();
+                        _tx_stop_t_keep = Some(tx_stop_t);
                         println!("BootLoom TFTP listening on UDP :{tftp_port}");
                         tokio::spawn(async move {
                             serve_tftp_with_logs(sk, dir2, port, krn, Some(tx2), rx_stop_t).await;
@@ -1188,6 +1217,10 @@ async fn run_cli(args: &[String]) -> i32 {
                     1
                 }
             }
+        }
+        Some("help" | "-h" | "--help") => {
+            print_usage();
+            0
         }
         Some(unknown) => {
             eprintln!("Unknown command: '{unknown}'\n");
