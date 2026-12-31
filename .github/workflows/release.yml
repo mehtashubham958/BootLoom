@@ -5,6 +5,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
@@ -32,9 +35,17 @@ jobs:
           cargo test --workspace
           npm test
           npm run build
-      - name: Build CLI (host)
-        if: matrix.os != 'macos-latest'
-        run: cargo build --release -p bootloom-cli
+      - name: Build CLI (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          cargo build --release -p bootloom-cli
+          cp target/release/bootloom-cli target/release/bootloom-cli-linux-x86_64
+      - name: Build CLI (Windows)
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          cargo build --release -p bootloom-cli
+          cp target/release/bootloom-cli.exe target/release/bootloom-cli-windows-x86_64.exe
       - name: Build CLI (macOS universal)
         if: matrix.os == 'macos-latest'
         run: |
@@ -44,30 +55,51 @@ jobs:
           lipo -create \
             target/aarch64-apple-darwin/release/bootloom-cli \
             target/x86_64-apple-darwin/release/bootloom-cli \
-            -output target/release/bootloom-cli
+            -output target/release/bootloom-cli-macos-universal
       - name: Upload CLI binary artifact
         uses: actions/upload-artifact@v4
         with:
           name: bootloom-cli-${{ matrix.os }}
-          path: |
-            target/release/bootloom-cli
-            target/release/bootloom-cli.exe
-      - name: Build Tauri App (Linux AppImage/DEB/RPM)
+          path: target/release/bootloom-cli-*
+      - name: Build & Publish Tauri App (Linux AppImage/DEB/RPM)
         if: matrix.os == 'ubuntu-22.04'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: --config src-tauri/tauri.linux.conf.json
-      - name: Build Tauri App (macOS universal DMG)
+          tagName: v__VERSION__
+          releaseName: BootLoom v__VERSION__
+          releaseBody: "Cross-platform BootLoom release artifacts for Linux (AppImage, DEB, RPM), Windows (EXE/MSI), macOS (Universal DMG), and CLI binaries."
+          releaseDraft: false
+          prerelease: false
+      - name: Build & Publish Tauri App (macOS universal DMG)
         if: matrix.os == 'macos-latest'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: --target universal-apple-darwin
-      - name: Build Tauri App (Windows EXE)
+          tagName: v__VERSION__
+          releaseName: BootLoom v__VERSION__
+          releaseBody: "Cross-platform BootLoom release artifacts for Linux (AppImage, DEB, RPM), Windows (EXE/MSI), macOS (Universal DMG), and CLI binaries."
+          releaseDraft: false
+          prerelease: false
+      - name: Build & Publish Tauri App (Windows EXE)
         if: matrix.os == 'windows-latest'
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: BootLoom v__VERSION__
+          releaseBody: "Cross-platform BootLoom release artifacts for Linux (AppImage, DEB, RPM), Windows (EXE/MSI), macOS (Universal DMG), and CLI binaries."
+          releaseDraft: false
+          prerelease: false
+      - name: Attach CLI binary to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" target/release/bootloom-cli-* --clobber
