@@ -88,13 +88,17 @@ where
             .unwrap_or_else(|_| std::env::temp_dir())
             .join("BootLoom")
             .join("installer-win");
-        let win_dir = if bundled_win.join("Ventoy2Disk_X64.exe").exists() {
+        let win_dir = if bundled_win.join("Ventoy2Disk.exe").exists()
+            || bundled_win.join("Ventoy2Disk_X64.exe").exists()
+        {
             bundled_win
         } else {
             cache_base
         };
 
-        if !win_dir.join("Ventoy2Disk_X64.exe").exists() {
+        if !win_dir.join("Ventoy2Disk.exe").exists()
+            && !win_dir.join("Ventoy2Disk_X64.exe").exists()
+        {
             on_progress(
                 15,
                 "Downloading & SHA-256 verifying Windows bootloader assets (v1.1.19)...",
@@ -160,7 +164,9 @@ where
             .await
             .map_err(|e| format!("Unpack task join error: {e}"))??;
             let _ = std::fs::remove_file(&zip_path);
-            if !win_dir.join("Ventoy2Disk_X64.exe").exists() {
+            if !win_dir.join("Ventoy2Disk.exe").exists()
+            && !win_dir.join("Ventoy2Disk_X64.exe").exists()
+        {
                 return Err("Failed to unpack verified Windows installer assets: Ventoy2Disk_X64.exe missing after extraction.".to_string());
             }
         }
@@ -291,7 +297,11 @@ where
                 .ok_or_else(|| format!("Invalid Windows target device: {}", binding.device_id))?;
 
             let win_dir = prepared_win_dir;
-            let exe = win_dir.join("Ventoy2Disk_X64.exe");
+            let exe = if win_dir.join("Ventoy2Disk.exe").exists() {
+                win_dir.join("Ventoy2Disk.exe")
+            } else {
+                win_dir.join("Ventoy2Disk_X64.exe")
+            };
             let cli_args = build_windows_installer_args(
                 phy_num,
                 opts.non_destructive,

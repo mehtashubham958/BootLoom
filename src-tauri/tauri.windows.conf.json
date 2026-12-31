@@ -4,8 +4,10 @@
       "../resources/installer-win/*": "resources/installer-win/",
       "../resources/installer-win/boot/*": "resources/installer-win/boot/",
       "../resources/installer-win/ventoy/*": "resources/installer-win/ventoy/",
+      "../resources/installer-win/altexe/*": "resources/installer-win/altexe/",
+      "../resources/installer-win/plugin/ventoy/*": "resources/installer-win/plugin/ventoy/",
       "../resources/installer-win/plugin/ventoy/theme/*": "resources/installer-win/plugin/ventoy/theme/",
-      "../resources/installer-win/altexe/*": "resources/installer-win/altexe/"
+      "../resources/installer-win/plugin/ventoy/theme/icons/*": "resources/installer-win/plugin/ventoy/theme/icons/"
     }
   }
 }
