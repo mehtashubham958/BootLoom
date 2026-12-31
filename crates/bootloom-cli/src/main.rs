@@ -1,44 +1,21 @@
+mod banner;
+mod tui;
+
+use banner::{print_cli_banner, progress_bar, CYAN, EMERALD, MUTED, RESET};
 use bootloom_core::{
-    clone_bootloom_usb_dirs, collect_live_host_diag, compute_file_hashes,
-    create_bootloom_persistence, create_luks_vault, create_vlnk_shortcut,
-    curated_catalog_effective, deploy_windows_to_go, download_catalog_iso_verified,
-    export_diag_bundle, extend_bootloom_persistence, find_core_resources_dir,
-    format_usb_single_partition, generate_autounattend_xml, generate_kickstart_cfg,
-    generate_ubuntu_autoinstall, install_bootloom_bootloader, launch_qemu_with_options,
-    list_removable_drives, pack_host_drivers, reclaim_true_flash, refresh_catalog_from_feed,
-    reset_windows_password_linux, start_netboot_server, true_flash_write, unlock_bitlocker_linux,
-    validate_uefi_boot_media, verify_usb_flash, BootLoomConfig, BootLoomProfile, DriveInfo,
-    FormatFs, InstallBootLoomOptions, IsoCategory, IsoEntry, PartitionScheme, QemuLaunchOptions,
-    UnattendedParams,
+    clone_bootloom_usb_dirs, compute_file_hashes, create_bootloom_persistence, create_luks_vault,
+    create_vlnk_shortcut, curated_catalog_effective, deploy_windows_to_go,
+    download_catalog_iso_verified, export_diag_bundle, extend_bootloom_persistence,
+    find_core_resources_dir, format_usb_single_partition, generate_autounattend_xml,
+    generate_kickstart_cfg, generate_ubuntu_autoinstall, install_bootloom_bootloader,
+    launch_qemu_with_options, list_removable_drives, pack_host_drivers, reclaim_true_flash,
+    refresh_catalog_from_feed, reset_windows_password_linux, start_netboot_server,
+    true_flash_write, unlock_bitlocker_linux, validate_uefi_boot_media, verify_usb_flash,
+    BootLoomConfig, BootLoomProfile, FormatFs, InstallBootLoomOptions, IsoCategory,
+    PartitionScheme, QemuLaunchOptions, UnattendedParams,
 };
-use crossterm::{
-    cursor,
-    event::{self, Event, KeyCode, KeyEventKind},
-    execute,
-    terminal::{self, ClearType},
-};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
-use std::time::Duration;
-
-struct TuiGuard;
-
-impl TuiGuard {
-    fn enter() -> io::Result<Self> {
-        terminal::enable_raw_mode()?;
-        let mut out = io::stdout();
-        execute!(out, terminal::EnterAlternateScreen, cursor::Hide)?;
-        Ok(Self)
-    }
-}
-
-impl Drop for TuiGuard {
-    fn drop(&mut self) {
-        let mut out = io::stdout();
-        let _ = execute!(out, cursor::Show, terminal::LeaveAlternateScreen);
-        let _ = terminal::disable_raw_mode();
-    }
-}
 
 fn confirm_yes(args: &[String], prompt_msg: &str) -> bool {
     if has_flag(args, "--yes") || has_flag(args, "-y") {
@@ -89,310 +66,34 @@ fn parse_iso_category(s: &str) -> Option<IsoCategory> {
     }
 }
 
-async fn run_tui() {
-    let _guard = match TuiGuard::enter() {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("Failed to initialize terminal TUI: {e}");
-            return;
-        }
-    };
-
-    let mut tab = 0usize; // 0: Drives, 1: Catalog, 2: Tools, 3: Netboot, 4: Config
-    let mut selected_iso_idx = 0usize;
-    let mut selected_drive_idx = 0usize;
-    let mut drives: Vec<DriveInfo> = list_removable_drives().unwrap_or_default();
-    let catalog: Vec<IsoEntry> = curated_catalog_effective();
-    let host_diag = collect_live_host_diag();
-    let mut status = String::from(
-        "Ready — [1-5 / Tab / ← →] views  [↑ ↓ / j k] select  [r] refresh  [Enter] action  [q] quit",
-    );
-
-    loop {
-        let mut out = io::stdout();
-        let _ = execute!(
-            out,
-            cursor::MoveTo(0, 0),
-            terminal::Clear(ClearType::All)
-        );
-
-        let sel_drive = drives.get(selected_drive_idx);
-        let sel_mount = sel_drive.and_then(|d| d.mountpoints.first()).cloned();
-
-        let _ = write!(
-            out,
-            "\x1b[1;36mBootLoom Cross-Platform TUI\x1b[0m  |  [1] Drives ({})  [2] Catalog ({})  [3] USB Tools  [4] Netboot  [5] Config/Diag\r\n",
-            drives.len(),
-            catalog.len()
-        );
-        let _ = write!(
-            out,
-            "Active Target: {}\r\n\r\n",
-            sel_drive
-                .map(|d| format!(
-                    "{} ({} • {:.1} GB • {})",
-                    d.model,
-                    d.id,
-                    d.size_bytes as f64 / 1e9,
-                    sel_mount.as_deref().unwrap_or("unmounted")
-                ))
-                .unwrap_or_else(|| "None selected".to_string())
-        );
-
-        match tab {
-            0 => {
-                let _ = write!(out, "\x1b[1mConnected Removable USB Drives\x1b[0m  ([Enter] = Install/Upgrade BootLoom, [r] = Refresh)\r\n");
-                if drives.is_empty() {
-                    let _ = write!(out, "  (No removable USB drives detected. Plug one in and press 'r'.)\r\n");
-                } else {
-                    for (i, d) in drives.iter().enumerate() {
-                        let mark = if i == selected_drive_idx { ">" } else { " " };
-                        let mnt = d.mountpoints.first().map(String::as_str).unwrap_or("unmounted");
-                        let ver = if d.bootloom_installed {
-                            format!(" [BootLoom {}]", d.bootloom_version.as_deref().unwrap_or("installed"))
-                        } else {
-                            String::new()
-                        };
-                        let _ = write!(
-                            out,
-                            "  {mark} {} — {} ({:.1} GB) [{}]{ver}\r\n",
-                            d.id,
-                            d.model,
-                            d.size_bytes as f64 / 1e9,
-                            mnt
-                        );
-                    }
-                }
-            }
-            1 => {
-                let _ = write!(out, "\x1b[1mISO Catalog\x1b[0m  ([Enter] = Download + SHA-256/GPG verify to selected USB/temp)\r\n");
-                let start = selected_iso_idx.saturating_sub(8);
-                let end = (start + 16).min(catalog.len());
-                for (i, iso) in catalog.iter().enumerate().skip(start).take(end - start) {
-                    let prefix = if i == selected_iso_idx { "\x1b[1;32m>\x1b[0m" } else { " " };
-                    let _ = write!(
-                        out,
-                        "  {prefix} [{:?}] {} {} (~{} GB)\r\n",
-                        iso.category, iso.name, iso.version, iso.size_hint_gb
-                    );
-                }
-            }
-            2 => {
-                let _ = write!(out, "\x1b[1mUSB Validation, Verification & Drivers\x1b[0m\r\n");
-                let _ = write!(out, "  [v] Validate UEFI boot media, MOK & ISO headers on selected USB\r\n");
-                let _ = write!(out, "  [f] Run 64 MB non-destructive fake-flash speed/integrity verify\r\n");
-                let _ = write!(out, "  [d] Pack host Wi-Fi/network firmware to BootLoom-Drivers\r\n");
-                let _ = write!(out, "  [x] Deploy bootloom-diag.iso + hardware report kit to USB\r\n");
-            }
-            3 => {
-                let dir = sel_mount.as_deref().unwrap_or(".");
-                let _ = write!(out, "\x1b[1mLAN HTTP + iPXE Netboot Server\x1b[0m\r\n");
-                let _ = write!(out, "  Serve Directory: {dir}\r\n");
-                let _ = write!(out, "  Port: 8080 (HTTP Range 206 enabled)\r\n");
-                let _ = write!(out, "  Press [Enter] to start blocking LAN server (Ctrl+C to stop).\r\n");
-            }
-            _ => {
-                let _ = write!(out, "\x1b[1mHost Diagnostics & USB Config Summary\x1b[0m\r\n");
-                let _ = write!(
-                    out,
-                    "  Host: {} | CPU: {} | RAM: {} MB\r\n",
-                    host_diag.hostname, host_diag.cpu_model, host_diag.ram_mb
-                );
-                if let Some(ref m) = sel_mount {
-                    let cfg = BootLoomConfig::load_from_drive(&PathBuf::from(m));
-                    let _ = write!(
-                        out,
-                        "  ventoy.json on {m}: {} alias(es), {} persistence entry(s), {} autoinstall(s)\r\n",
-                        cfg.menu_alias.len(),
-                        cfg.persistence.len(),
-                        cfg.auto_install.len()
-                    );
-                } else {
-                    let _ = write!(out, "  Select a mounted USB drive to inspect ventoy.json.\r\n");
-                }
-            }
-        }
-
-        let _ = write!(out, "\r\n\x1b[33mStatus:\x1b[0m {status}\r\n");
-        let _ = out.flush();
-
-        if !event::poll(Duration::from_millis(250)).unwrap_or(false) {
-            continue;
-        }
-        let Ok(Event::Key(ke)) = event::read() else {
-            continue;
-        };
-        if ke.kind != KeyEventKind::Press {
-            continue;
-        }
-
-        match ke.code {
-            KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => break,
-            KeyCode::Tab | KeyCode::Right => tab = (tab + 1) % 5,
-            KeyCode::Left | KeyCode::BackTab => tab = tab.checked_sub(1).unwrap_or(4),
-            KeyCode::Char('1') => tab = 0,
-            KeyCode::Char('2') => tab = 1,
-            KeyCode::Char('3') => tab = 2,
-            KeyCode::Char('4') => tab = 3,
-            KeyCode::Char('5') => tab = 4,
-            KeyCode::Char('r') | KeyCode::Char('R') => {
-                drives = list_removable_drives().unwrap_or_default();
-                if selected_drive_idx >= drives.len() {
-                    selected_drive_idx = 0;
-                }
-                status = format!("Refreshed: {} removable USB drive(s).", drives.len());
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                if tab == 0 && !drives.is_empty() {
-                    selected_drive_idx = (selected_drive_idx + 1) % drives.len();
-                } else if tab == 1 && !catalog.is_empty() {
-                    selected_iso_idx = (selected_iso_idx + 1) % catalog.len();
-                }
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                if tab == 0 && !drives.is_empty() {
-                    selected_drive_idx = selected_drive_idx.checked_sub(1).unwrap_or(drives.len() - 1);
-                } else if tab == 1 && !catalog.is_empty() {
-                    selected_iso_idx = selected_iso_idx.checked_sub(1).unwrap_or(catalog.len() - 1);
-                }
-            }
-            KeyCode::Char('v') if tab == 2 => {
-                if let Some(m) = sel_mount {
-                    let rep = validate_uefi_boot_media(&PathBuf::from(&m), None);
-                    status = rep.summary;
-                } else {
-                    status = "Mount/select a USB drive first.".to_string();
-                }
-            }
-            KeyCode::Char('f') if tab == 2 => {
-                if let Some(m) = sel_mount {
-                    let _ = write!(out, "\r\nRunning 64 MB fake-flash test...\r\n");
-                    let _ = out.flush();
-                    match verify_usb_flash(&PathBuf::from(&m), 64, |_| {}) {
-                        Ok(rep) => status = rep.summary,
-                        Err(e) => status = format!("Verify error: {e}"),
-                    }
-                } else {
-                    status = "Mount/select a USB drive first.".to_string();
-                }
-            }
-            KeyCode::Char('d') if tab == 2 => {
-                if let Some(m) = sel_mount {
-                    match pack_host_drivers(&PathBuf::from(&m)) {
-                        Ok(msg) => status = msg,
-                        Err(e) => status = format!("Driver pack error: {e}"),
-                    }
-                } else {
-                    status = "Mount/select a USB drive first.".to_string();
-                }
-            }
-            KeyCode::Char('x') if tab == 2 => {
-                if let Some(m) = sel_mount {
-                    match export_diag_bundle(&PathBuf::from(&m)) {
-                        Ok((msg, _)) => status = msg,
-                        Err(e) => status = format!("Diag export error: {e}"),
-                    }
-                } else {
-                    status = "Mount/select a USB drive first.".to_string();
-                }
-            }
-            KeyCode::Enter => {
-                if tab == 0 {
-                    if let Some(drv) = sel_drive {
-                        let Some(res_dir) = find_core_resources_dir() else {
-                            status = "Cannot locate BootLoom resources/ directory.".to_string();
-                            continue;
-                        };
-                        let upgrade = drv.bootloom_installed;
-                        let _ = write!(
-                            out,
-                            "\r\n{} BootLoom on {}...\r\n",
-                            if upgrade { "Upgrading" } else { "Installing" },
-                            drv.id
-                        );
-                        let _ = out.flush();
-                        match install_bootloom_bootloader(
-                            InstallBootLoomOptions {
-                                device_id: drv.id.clone(),
-                                non_destructive: upgrade,
-                                use_gpt: true,
-                                secure_boot: true,
-                                resources_dir: res_dir,
-                            },
-                            |_, _| {},
-                        )
-                        .await
-                        {
-                            Ok(msg) => {
-                                drives = list_removable_drives().unwrap_or_default();
-                                status = msg;
-                            }
-                            Err(e) => status = format!("Install error: {e}"),
-                        }
-                    }
-                } else if tab == 1 {
-                    let entry = &catalog[selected_iso_idx];
-                    let base = sel_mount
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| std::env::temp_dir().join("BootLoom-ISOs"));
-                    let _ = execute!(out, cursor::MoveTo(0, 22));
-                    let _ = writeln!(out, "\r\nDownloading {} to {}...", entry.name, base.display());
-                    let _ = out.flush();
-                    match download_catalog_iso_verified(&entry.id, &base, None, None, |p| {
-                        let pct = (p.downloaded_bytes * 100)
-                            .checked_div(p.total_bytes)
-                            .unwrap_or(0)
-                            .min(100);
-                        print!("\r  {}% ({:.1} MB/s)   ", pct, p.speed_mbps);
-                        let _ = io::stdout().flush();
-                    })
-                    .await
-                    {
-                        Ok(res) => status = res.summary,
-                        Err(e) => status = format!("Download failed: {e}"),
-                    }
-                } else if tab == 3 {
-                    let dir = sel_mount
-                        .map(PathBuf::from)
-                        .unwrap_or_else(|| PathBuf::from("."));
-                    drop(_guard);
-                    println!("Serving Netboot HTTP on 0.0.0.0:8080 from {}...", dir.display());
-                    let _ = start_netboot_server(dir, 8080).await;
-                    return;
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn print_usage() {
-    println!("BootLoom CLI & Cross-Platform TUI");
-    println!("Usage:");
-    println!("  bootloom-cli tui");
-    println!("  bootloom-cli drives");
-    println!("  bootloom-cli catalog [--category linux|windows|rescue|bsd] [--feed https://...]");
-    println!("  bootloom-cli download <catalog_id> [dest_dir]");
-    println!("  bootloom-cli install <device_id> [--upgrade] [--mbr] [--no-secure-boot] [--yes]");
-    println!("  bootloom-cli format <device_id> <fat32|exfat|ntfs|refs|udf|ext2|ext3|ext4> [--mbr|--gpt] [--label BootLoom] [--yes]");
-    println!("  bootloom-cli verify <usb_mount_dir> [size_mb]");
-    println!("  bootloom-cli hashes <file_path>");
-    println!("  bootloom-cli persistence <usb_mount_dir> <filename> <size_mb> [--label casper-rw] [--fs ext4|xfs] [--iso /os.iso] [--passphrase P]");
-    println!("  bootloom-cli resize <persistence.dat> <delta_mb>");
-    println!("  bootloom-cli vlnk <local_image_path> <usb_mount_dir>");
-    println!("  bootloom-cli clone <master_usb_mount> <target_usb_mount> [more...]");
-    println!("  bootloom-cli wtg <device_id> <win_iso_or_wim> [--index 1] [--label WinToGo] [--yes]");
-    println!("  bootloom-cli unattended <windows|ubuntu|kickstart> [--user U] [--pass P] [--host H] [--tz TZ] [--wifi-ssid S] [--wifi-pass P] [--bypass-hw] [--bypass-nro] [--no-bitlocker] [--debloat]");
-    println!("  bootloom-cli trueflash <device_id> <image_path> [--raw-disk] [--yes]");
-    println!("  bootloom-cli reclaim <device_id> [--yes]");
-    println!("  bootloom-cli vault <dest_path> <size_mb> <passphrase>");
-    println!("  bootloom-cli drivers <usb_mount_dir>");
-    println!("  bootloom-cli qemu <usb_or_iso> [--bios] [--ram 2048]");
-    println!("  bootloom-cli validate <usb_mount_dir> [efi_mount]");
-    println!("  bootloom-cli netboot <dir> [port]");
-    println!("  bootloom-cli diag <usb_mount_dir>");
-    println!("  bootloom-cli profile <export|provision> <usb_mount_dir>");
-    println!("  bootloom-cli rescue <bitlocker|winpass> <target> <key_or_user> [mount_dir]");
+    print_cli_banner();
+    println!("{CYAN}Usage:{RESET}");
+    println!("  {EMERALD}bootloom-cli{RESET}                          {MUTED}Launch interactive TUI (default in terminal){RESET}");
+    println!("  {EMERALD}bootloom-cli tui{RESET}                      {MUTED}Launch full interactive multi-tab TUI{RESET}");
+    println!("  {EMERALD}bootloom-cli drives{RESET}                   {MUTED}List removable USB targets & BootLoom status{RESET}");
+    println!("  {EMERALD}bootloom-cli catalog{RESET} [--category linux|windows|rescue|bsd] [--feed https://...]");
+    println!("  {EMERALD}bootloom-cli download{RESET} <catalog_id> [dest_dir]");
+    println!("  {EMERALD}bootloom-cli install{RESET} <device_id> [--upgrade] [--mbr] [--no-secure-boot] [--yes]");
+    println!("  {EMERALD}bootloom-cli format{RESET} <device_id> <fat32|exfat|ntfs|refs|udf|ext2|ext3|ext4> [--mbr|--gpt] [--label BootLoom] [--yes]");
+    println!("  {EMERALD}bootloom-cli verify{RESET} <usb_mount_dir> [size_mb]");
+    println!("  {EMERALD}bootloom-cli hashes{RESET} <file_path>");
+    println!("  {EMERALD}bootloom-cli persistence{RESET} <usb_mount_dir> <filename> <size_mb> [--label casper-rw] [--fs ext4|xfs] [--iso /os.iso] [--passphrase P]");
+    println!("  {EMERALD}bootloom-cli resize{RESET} <persistence.dat> <delta_mb>");
+    println!("  {EMERALD}bootloom-cli vlnk{RESET} <local_image_path> <usb_mount_dir>");
+    println!("  {EMERALD}bootloom-cli clone{RESET} <master_usb_mount> <target_usb_mount> [more...]");
+    println!("  {EMERALD}bootloom-cli wtg{RESET} <device_id> <win_iso_or_wim> [--index 1] [--label WinToGo] [--yes]");
+    println!("  {EMERALD}bootloom-cli unattended{RESET} <windows|ubuntu|kickstart> [--user U] [--pass P] [--host H] [--tz TZ] [--wifi-ssid S] [--wifi-pass P] [--bypass-hw] [--bypass-nro] [--no-bitlocker] [--debloat]");
+    println!("  {EMERALD}bootloom-cli trueflash{RESET} <device_id> <image_path> [--raw-disk] [--yes]");
+    println!("  {EMERALD}bootloom-cli reclaim{RESET} <device_id> [--yes]");
+    println!("  {EMERALD}bootloom-cli vault{RESET} <dest_path> <size_mb> <passphrase>");
+    println!("  {EMERALD}bootloom-cli drivers{RESET} <usb_mount_dir>");
+    println!("  {EMERALD}bootloom-cli qemu{RESET} <usb_or_iso> [--bios] [--ram 2048]");
+    println!("  {EMERALD}bootloom-cli validate{RESET} <usb_mount_dir> [efi_mount]");
+    println!("  {EMERALD}bootloom-cli netboot{RESET} <dir> [port]");
+    println!("  {EMERALD}bootloom-cli diag{RESET} <usb_mount_dir>");
+    println!("  {EMERALD}bootloom-cli profile{RESET} <export|provision> <usb_mount_dir>");
+    println!("  {EMERALD}bootloom-cli rescue{RESET} <bitlocker|winpass> <target> <key_or_user> [mount_dir]");
 }
 
 #[tokio::main]
@@ -405,9 +106,13 @@ async fn main() {
 }
 
 async fn run_cli(args: &[String]) -> i32 {
+    if args.is_empty() && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        tui::run_tui().await;
+        return 0;
+    }
     match args.first().map(String::as_str) {
         Some("tui") => {
-            run_tui().await;
+            tui::run_tui().await;
             0
         }
         Some("drives") => match list_removable_drives() {
@@ -478,8 +183,8 @@ async fn run_cli(args: &[String]) -> i32 {
                 let pct = (p.downloaded_bytes * 100)
                     .checked_div(p.total_bytes)
                     .unwrap_or(0)
-                    .min(100);
-                print!("\r  {}% ({:.1} MB/s)   ", pct, p.speed_mbps);
+                    .min(100) as u8;
+                print!("\r  {} ({:.1} MB/s)   ", progress_bar(pct, 22), p.speed_mbps);
                 let _ = io::stdout().flush();
             })
             .await
@@ -570,10 +275,11 @@ async fn run_cli(args: &[String]) -> i32 {
         Some("verify") => {
             let dir = args.get(1).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
             let mb: u64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(128);
-            match verify_usb_flash(&dir, mb, |p| {
-                print!("\r[{}%] {}   ", p.pct, p.phase);
+            let rep = verify_usb_flash(&dir, mb, |p| {
+                print!("\r  {} {}   ", progress_bar(p.pct, 20), p.phase);
                 let _ = io::stdout().flush();
-            }) {
+            });
+            match rep {
                 Ok(rep) => {
                     println!("\n{}", rep.summary);
                     if rep.passed { 0 } else { 1 }
@@ -989,5 +695,7 @@ mod tests {
             "--bypass-hw".into(),
         ];
         assert_eq!(run_cli(&un_args).await, 0);
+        assert_eq!(banner::logo_lines().len(), 6);
+        assert!(banner::progress_bar(50, 10).contains("50%"));
     }
 }
