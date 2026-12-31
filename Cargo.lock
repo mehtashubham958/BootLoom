@@ -162,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "bootloom-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bootloom-core",
  "serde",
@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "bootloom-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bootloom-core",
  "crossterm",
@@ -184,7 +184,7 @@ dependencies = [
 
 [[package]]
 name = "bootloom-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bzip2-rs",
  "futures-util",

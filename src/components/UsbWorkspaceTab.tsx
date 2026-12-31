@@ -124,14 +124,30 @@ export function UsbWorkspaceTab({
             <div className="icon-box"><IconDisc /></div>
           </div>
           <div className="step-body">
-            <div className="step-main-text">
+            <div
+              className="step-main-text"
+              title={
+                isDraggingIso
+                  ? undefined
+                  : selectedIso
+                  ? selectedIso.name
+                  : t("noImageSelected")
+              }
+            >
               {isDraggingIso
                 ? "Drop .iso / .img / .wim / .vhd here..."
                 : selectedIso
                 ? selectedIso.name
                 : t("noImageSelected")}
             </div>
-            <div className="step-sub-text">
+            <div
+              className="step-sub-text"
+              title={
+                selectedIso
+                  ? `${selectedIso.version} • ~${selectedIso.size_hint_gb} GB`
+                  : `${t("pickCatalogOrLocal")} • Drag & drop supported`
+              }
+            >
               {selectedIso
                 ? `${selectedIso.version} • ~${selectedIso.size_hint_gb} GB`
                 : `${t("pickCatalogOrLocal")} • Drag & drop supported`}
@@ -185,6 +201,11 @@ export function UsbWorkspaceTab({
           <div className="step-body">
             <select
               aria-label="Target USB Drive"
+              title={
+                selectedDrive
+                  ? `${selectedDrive.model} (${selectedDrive.id} • ${(selectedDrive.size_bytes / 1e9).toFixed(1)} GB)`
+                  : undefined
+              }
               value={selectedDrive?.id || ""}
               onChange={(e) => setSelectedDrive(drives.find((d) => d.id === e.target.value) || null)}
             >
@@ -201,7 +222,14 @@ export function UsbWorkspaceTab({
                 </>
               )}
             </select>
-            <div className="step-sub-text">
+            <div
+              className="step-sub-text"
+              title={
+                selectedDrive
+                  ? `${selectedDrive.id} • ${(selectedDrive.size_bytes / 1e9).toFixed(1)} GB${selectedDrive.mountpoints[0] ? ` • ${selectedDrive.mountpoints[0]}` : ""}`
+                  : t("internalProtected")
+              }
+            >
               {selectedDrive
                 ? `${selectedDrive.id} • ${(selectedDrive.size_bytes / 1e9).toFixed(1)} GB${selectedDrive.mountpoints[0] ? ` • ${selectedDrive.mountpoints[0]}` : ""}`
                 : t("internalProtected")}
@@ -221,7 +249,18 @@ export function UsbWorkspaceTab({
             <div className="icon-box"><IconBolt /></div>
           </div>
           <div className="step-body">
-            <div className="step-main-text">
+            <div
+              className="step-main-text"
+              title={
+                isBusy
+                  ? t("opInProgress")
+                  : selectedDrive?.bootloom_installed
+                  ? selectedDrive.bootloom_version
+                    ? `${t("installedLabel")} • v${selectedDrive.bootloom_version}`
+                    : t("bootloomInstalled")
+                  : t("bootloomMultiboot")
+              }
+            >
               {isBusy
                 ? t("opInProgress")
                 : selectedDrive?.bootloom_installed
@@ -230,7 +269,14 @@ export function UsbWorkspaceTab({
                   : t("bootloomInstalled")
                 : t("bootloomMultiboot")}
             </div>
-            <div className="step-sub-text">
+            <div
+              className="step-sub-text"
+              title={
+                selectedDrive?.bootloom_installed
+                  ? t("bootloaderActive")
+                  : t("installBootloaderSub")
+              }
+            >
               {selectedDrive?.bootloom_installed
                 ? t("bootloaderActive")
                 : t("installBootloaderSub")}
@@ -363,13 +409,14 @@ export function UsbWorkspaceTab({
             )}
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "74px 74px 1fr auto", gap: 6 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 74px) minmax(0, 74px) minmax(0, 1fr) auto", gap: 6 }}>
             <input
               type="number"
               value={netbootPort}
               onChange={(e) => setNetbootPort(Number(e.target.value) || 8080)}
               disabled={netbootRunning}
               title="HTTP Port"
+              style={{ width: "100%", minWidth: 0 }}
             />
             <input
               type="number"
@@ -377,6 +424,7 @@ export function UsbWorkspaceTab({
               onChange={(e) => setNetbootTftpPort(Number(e.target.value) || 0)}
               disabled={netbootRunning}
               title="TFTP UDP Port (0 = off)"
+              style={{ width: "100%", minWidth: 0 }}
             />
             {netbootRunning ? (
               <button
@@ -464,7 +512,7 @@ export function UsbWorkspaceTab({
             </div>
             <div className="icon-box"><IconMonitor /></div>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "96px 1fr", gap: 6, alignItems: "center" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "92px minmax(0, 1fr)", gap: 6, alignItems: "center" }}>
             <div className="seg-toggle">
               <button type="button" className={qemuUefi ? "active" : ""} onClick={() => setQemuUefi(true)}>
                 UEFI
@@ -475,7 +523,7 @@ export function UsbWorkspaceTab({
             </div>
             <button
               className="btn-secondary"
-              style={{ width: "100%" }}
+              style={{ width: "100%", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", padding: "8px 10px" }}
               disabled={isInstallingQemu}
               onClick={async () => {
                 const localIso = selectedIso && !selectedIso.url.startsWith("http") ? selectedIso.url : "";

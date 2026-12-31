@@ -77,11 +77,11 @@ body {
 /* Header */
 .app-header {
   height: 68px;
-  padding: 0 18px;
+  padding: 0 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   flex-shrink: 0;
@@ -90,7 +90,8 @@ body {
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .brand-icon {
@@ -117,6 +118,7 @@ body {
   font-size: 16px;
   font-weight: 700;
   letter-spacing: -0.3px;
+  white-space: nowrap;
 }
 
 .brand-tag {
@@ -128,6 +130,8 @@ body {
   background: rgba(59, 130, 246, 0.14);
   color: #60a5fa;
   border: 1px solid rgba(59, 130, 246, 0.28);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .brand-author-row {
@@ -136,6 +140,7 @@ body {
   gap: 6px;
   font-size: 11px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .github-link {
@@ -163,9 +168,9 @@ body {
   background: transparent;
   border: none;
   color: var(--muted);
-  padding: 6px 9px;
+  padding: 6px 8px;
   border-radius: 6px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
@@ -193,6 +198,7 @@ body {
   display: flex;
   align-items: center;
   gap: 7px;
+  white-space: nowrap;
 }
 
 .status-dot {
@@ -269,10 +275,10 @@ body {
 }
 
 .hero-pills {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(2, max-content);
   gap: 6px;
-  justify-content: flex-end;
+  flex-shrink: 0;
 }
 
 .feature-pill {
@@ -283,12 +289,14 @@ body {
   border: 1px solid var(--border);
   padding: 3px 8px;
   border-radius: 5px;
+  text-align: center;
+  white-space: nowrap;
 }
 
 /* Primary 3-Step Pipeline */
 .pipeline-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -301,18 +309,22 @@ body {
   flex-direction: column;
   gap: 10px;
   min-height: 156px;
+  min-width: 0;
 }
 
 .step-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .step-label {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .step-num {
@@ -324,12 +336,16 @@ body {
   border: 1px solid rgba(59, 130, 246, 0.25);
   padding: 2px 7px;
   border-radius: 5px;
+  flex-shrink: 0;
 }
 
 .step-title {
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .icon-box {
@@ -351,6 +367,14 @@ body {
   flex-direction: column;
   justify-content: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.step-body select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
 }
 
 .step-main-text {
@@ -373,22 +397,28 @@ body {
 
 .btn-pair {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
   margin-top: auto;
+}
+
+.btn-pair > button {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Bottom 3-column & Split Rows */
 .tools-row-3 {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
   align-items: stretch;
 }
 
 .tools-row-bottom {
   display: grid;
-  grid-template-columns: 1.5fr 0.75fr 0.75fr;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 0.75fr) minmax(0, 0.75fr);
   gap: 12px;
   align-items: stretch;
 }
@@ -402,6 +432,7 @@ body {
   flex-direction: column;
   justify-content: space-between;
   gap: 9px;
+  min-width: 0;
 }
 
 .tool-tile {
@@ -413,6 +444,7 @@ body {
   flex-direction: column;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 
 .tool-head {
@@ -420,6 +452,11 @@ body {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
+}
+
+.tool-head > div {
+  min-width: 0;
 }
 
 .tool-title {
@@ -819,9 +856,16 @@ input[type="range"].persist-slider {
 }
 
 /* Multi-tab layouts, Post-Install Apps & Sysadmin Grid */
+.status-footer .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tab-container {
   width: 100%;
-  max-width: 1000px;
+  max-width: 1020px;
   max-height: calc(100vh - 146px);
   overflow-y: auto;
   padding-right: 4px;
@@ -895,7 +939,7 @@ input[type="range"].persist-slider {
 
 .global-footer-wrap {
   width: 100%;
-  max-width: 1000px;
+  max-width: 1020px;
   margin-top: auto;
   padding-top: 10px;
 }
