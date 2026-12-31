@@ -72,7 +72,7 @@ pub fn find_ovmf_firmware() -> Option<PathBuf> {
 fn missing_qemu_help() -> String {
     #[cfg(target_os = "windows")]
     {
-        "QEMU not found. Install it on Windows via: winget install SoftwareFreedomConservancy.QEMU".to_string()
+        "QEMU not found. Install it on Windows via: winget install --id SoftwareFreedomConservancy.QEMU -e --accept-source-agreements --accept-package-agreements".to_string()
     }
     #[cfg(target_os = "linux")]
     {
@@ -88,7 +88,7 @@ fn missing_qemu_help() -> String {
 pub fn qemu_install_command_preview() -> String {
     #[cfg(target_os = "windows")]
     {
-        "winget install --id SoftwareFreedomConservancy.QEMU -e".to_string()
+        "winget install --id SoftwareFreedomConservancy.QEMU -e --accept-source-agreements --accept-package-agreements".to_string()
     }
     #[cfg(target_os = "linux")]
     {
@@ -114,7 +114,7 @@ pub fn qemu_install_command_preview() -> String {
 pub fn install_qemu_native() -> Result<String, String> {
     #[cfg(target_os = "windows")]
     {
-        let out = Command::new("winget")
+        let out = crate::drives::hidden_command("winget")
             .args([
                 "install",
                 "--id",
