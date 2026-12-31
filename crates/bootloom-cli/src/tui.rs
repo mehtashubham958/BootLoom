@@ -168,7 +168,7 @@ pub async fn run_tui() {
     let catalog: Vec<IsoEntry> = curated_catalog_effective();
     let host_diag = collect_live_host_diag();
 
-    let mut status = String::from("Ready — press 1-6 or ← → / Tab to navigate, Enter to run action, q to quit.");
+    let mut status = String::from("Ready — press 1-5 or ← → / Tab to switch views, [h] Host/MOK info, [q] quit.");
     let mut status_ok = true;
     let mut active_task: Option<(u8, String)> = None;
     let mut modal = ModalState::None;
@@ -239,12 +239,22 @@ pub async fn run_tui() {
             selected_iso_idx = filtered_catalog.len() - 1;
         }
 
-        // Render frame smoothly from (0, 0) without clearing the whole terminal first
+        // Render persistent BootLoom logo & header cleanly from (0, 0)
         let mut frame = String::with_capacity(4096);
         frame.push_str("\x1b[H");
+        let show_full_logo = h >= 22;
+        if show_full_logo {
+            for l in logo_lines() {
+                frame.push_str("  ");
+                frame.push_str(&l);
+                frame.push_str("\x1b[K\r\n");
+            }
+        } else {
+            frame.push_str("  ");
+            frame.push_str(&compact_header_badge());
+            frame.push_str("\x1b[K\r\n");
+        }
         frame.push_str("  ");
-        frame.push_str(&compact_header_badge());
-        frame.push_str("\x1b[K\r\n  ");
 
         let tab_names = [
             "1:Drives",
@@ -252,7 +262,6 @@ pub async fn run_tui() {
             "3:Tools",
             "4:Persistence/Cfg",
             "5:Netboot",
-            "6:Logo/Host",
         ];
         for (i, label) in tab_names.iter().enumerate() {
             if i == tab {
@@ -261,8 +270,9 @@ pub async fn run_tui() {
                 frame.push_str(&format!("{MUTED}[{label}]{RESET} "));
             }
         }
-        frame.push_str("\x1b[K\r\n");
+        frame.push_str(&format!("{MUTED}  [h:Host/MOK]{RESET}\x1b[K\r\n"));
 
+        let host_mini = format!("{} ({} GB)", host_diag.hostname, (host_diag.ram_mb / 1024).max(1));
         let target_line = sel_drive
             .as_ref()
             .map(|d| {
@@ -279,16 +289,17 @@ pub async fn run_tui() {
                     format!("{AMBER}No BootLoom{RESET}")
                 };
                 format!(
-                    "{BOLD}{CYAN}Target:{RESET} {} ({}) • {:.1} GB • {fs_tag} • {bl_badge}",
-                    truncate_col(&d.model, 24),
+                    "{BOLD}{CYAN}Target:{RESET} {} ({}) • {:.1} GB • {fs_tag} • {bl_badge}  {MUTED}| Host: {host_mini}{RESET}",
+                    truncate_col(&d.model, 22),
                     d.id,
                     d.size_bytes as f64 / 1e9
                 )
             })
-            .unwrap_or_else(|| format!("{AMBER}Target: No removable USB drive detected (press r to rescan){RESET}"));
-        frame.push_str(&format!("  {target_line}\x1b[K\r\n\r\n"));
+            .unwrap_or_else(|| format!("{AMBER}Target: No USB detected ([r] rescan){RESET}  {MUTED}| Host: {host_mini}{RESET}"));
+        frame.push_str(&format!("  {target_line}\x1b[K\r\n"));
 
-        let body_budget = h.saturating_sub(11).clamp(8, 22);
+        let header_rows = if show_full_logo { 8 } else { 3 };
+        let body_budget = h.saturating_sub(header_rows + 3).clamp(7, 22);
 
         match &modal {
             ModalState::ConfirmInstall { device_id, upgrade } => {
@@ -452,7 +463,7 @@ pub async fn run_tui() {
                     frame.push_str(&format!("  {}\x1b[K\r\n", box_row(&format!("{MUTED}{foot}{RESET}"), foot.chars().count(), w - 4)));
                     frame.push_str(&format!("  {}\x1b[K\r\n", box_bottom(w - 4)));
                 }
-                4 => {
+                _ => {
                     let running = netboot_stops.is_some();
                     let state_str = if running {
                         format!("{EMERALD}● LIVE{RESET} HTTP :8080 (Range 206 + iPXE/wimboot) • TFTP UDP :6969")
@@ -477,24 +488,6 @@ pub async fn run_tui() {
                     }
                     let foot = "[Enter / Space] Start or Stop LAN Netboot Server   [x] Clear Logs";
                     frame.push_str(&format!("  {}\x1b[K\r\n", box_row(&format!("{MUTED}{foot}{RESET}"), foot.chars().count(), w - 4)));
-                    frame.push_str(&format!("  {}\x1b[K\r\n", box_bottom(w - 4)));
-                }
-                _ => {
-                    frame.push_str("\r\n");
-                    for l in logo_lines() {
-                        frame.push_str(&format!("    {l}\x1b[K\r\n"));
-                    }
-                    frame.push_str("\r\n");
-                    frame.push_str(&format!("  {}\x1b[K\r\n", box_top("Host Telemetry & Secure Boot MOK", w - 4)));
-                    let h1 = format!(
-                        "Host: {}  |  CPU: {}  |  RAM: {} MB",
-                        host_diag.hostname,
-                        truncate_col(&host_diag.cpu_model, 28),
-                        host_diag.ram_mb
-                    );
-                    let h2 = "MOK Enroll: Boot -> OK -> Enroll key from disk -> VTOYEFI -> ENROLL_THIS_KEY_IN_MOKMANAGER.cer";
-                    frame.push_str(&format!("  {}\x1b[K\r\n", box_row(&h1, h1.chars().count(), w - 4)));
-                    frame.push_str(&format!("  {}\x1b[K\r\n", box_row(&truncate_col(h2, w - 8), h2.chars().count().min(w - 8), w - 4)));
                     frame.push_str(&format!("  {}\x1b[K\r\n", box_bottom(w - 4)));
                 }
             },
@@ -635,14 +628,31 @@ pub async fn run_tui() {
 
         match ke.code {
             KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => break,
-            KeyCode::Tab | KeyCode::Right => tab = (tab + 1) % 6,
-            KeyCode::Left | KeyCode::BackTab => tab = tab.checked_sub(1).unwrap_or(5),
+            KeyCode::Tab | KeyCode::Right => tab = (tab + 1) % 5,
+            KeyCode::Left | KeyCode::BackTab => tab = tab.checked_sub(1).unwrap_or(4),
             KeyCode::Char('1') => tab = 0,
             KeyCode::Char('2') => tab = 1,
             KeyCode::Char('3') => tab = 2,
             KeyCode::Char('4') => tab = 3,
             KeyCode::Char('5') => tab = 4,
-            KeyCode::Char('6') => tab = 5,
+            KeyCode::Char('h') | KeyCode::Char('?') => {
+                modal = ModalState::TextPreview {
+                    title: "Host Info, MOK Secure Boot & Shortcuts".into(),
+                    lines: vec![
+                        format!("Host       : {}", host_diag.hostname),
+                        format!("CPU        : {}", host_diag.cpu_model),
+                        format!("RAM        : {} MB", host_diag.ram_mb),
+                        String::new(),
+                        "UEFI Secure Boot MOK Enrollment:".into(),
+                        "  1. On first BootLoom boot -> OK -> Enroll key from disk".into(),
+                        "  2. Select VTOYEFI partition -> ENROLL_THIS_KEY_IN_MOKMANAGER.cer".into(),
+                        "  3. Continue -> Yes -> Reboot (once per PC).".into(),
+                        String::new(),
+                        "Shortcuts  : 1-5/Tab tabs | ↑/↓ select | Enter run | r rescan | q quit".into(),
+                    ],
+                    scroll: 0,
+                };
+            }
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 drives = list_removable_drives().unwrap_or_default();
                 if selected_drive_idx >= drives.len() {
