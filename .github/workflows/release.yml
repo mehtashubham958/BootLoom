@@ -111,6 +111,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
+          args: --config src-tauri/tauri.windows.conf.json
           tagName: v__VERSION__
           releaseName: BootLoom v__VERSION__
           releaseBody: "Cross-platform BootLoom release artifacts for Linux (AppImage, DEB, RPM), Windows (EXE/MSI), macOS (Universal DMG), and CLI binaries."
