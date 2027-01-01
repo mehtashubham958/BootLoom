@@ -181,7 +181,11 @@ fn list_bootable_files_rec(root: &Path, dir: &Path, depth: usize, out: &mut Vec<
             list_bootable_files_rec(root, &p, depth + 1, out);
             continue;
         }
-        if !meta.is_file() || name.eq_ignore_ascii_case("bootloom-vault.img") {
+        if !meta.is_file()
+            || name.eq_ignore_ascii_case("bootloom-vault.img")
+            || name.eq_ignore_ascii_case("bootloom-vault.vhd")
+            || name.eq_ignore_ascii_case("bootloom-vault.dmg")
+        {
             continue;
         }
         let lower = name.to_lowercase();
