@@ -25,22 +25,22 @@ impl GrubThemeConfig {
     pub fn render_theme_txt(&self) -> String {
         format!(
             r#"desktop-color: "{bg}"
-title-text: "{title}"
-title-color: "{sel}"
+title-text: ""
 + boot_menu {{
-  left = 15%
-  top = 34%
-  width = 70%
-  height = 50%
+  left = 18%
+  top = 46%
+  width = 64%
+  height = 44%
   item_color = "{item}"
-  selected_item_color = "{sel}"
-  item_height = 32
+  selected_item_color = "#ffffff"
+  selected_item_pixmap_style = "select_*.png"
+  menu_pixmap_style = "menu_*.png"
+  item_height = 36
   item_spacing = 8
+  item_padding = 12
 }}
 "#,
             bg = self.desktop_color,
-            title = self.title_text,
-            sel = self.selected_item_color,
             item = self.item_color
         )
     }
