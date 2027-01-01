@@ -183,9 +183,28 @@ where
             use std::io::{BufRead, BufReader, Read};
             use std::process::{Command, Stdio};
 
-            let installer_dir = opts.resources_dir.join("installer");
-            let theme_dir = opts.resources_dir.join("theme");
-            let provision_script = opts.resources_dir.join("install_and_provision.sh");
+            // Stage resources outside the AppImage FUSE mount (/tmp/.mount_*) so root (pkexec) can read them
+            let stage_root = if opts.resources_dir.to_string_lossy().starts_with("/tmp/.mount_") {
+                let dst = std::env::temp_dir().join(format!("bootloom_res_{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dst);
+                let cp_out = Command::new("cp")
+                    .args(["-a", &opts.resources_dir.to_string_lossy(), &dst.to_string_lossy()])
+                    .output()
+                    .map_err(|e| format!("Failed to stage AppImage resources: {e}"))?;
+                if !cp_out.status.success() {
+                    return Err(format!(
+                        "Failed to stage AppImage resources: {}",
+                        String::from_utf8_lossy(&cp_out.stderr).trim()
+                    ));
+                }
+                Some(dst)
+            } else {
+                None
+            };
+            let effective_res = stage_root.as_deref().unwrap_or(&opts.resources_dir);
+            let installer_dir = effective_res.join("installer");
+            let theme_dir = effective_res.join("theme");
+            let provision_script = effective_res.join("install_and_provision.sh");
 
             if !installer_dir.join("Ventoy2Disk.sh").exists() {
                 return Err(format!(
