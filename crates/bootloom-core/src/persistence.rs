@@ -266,8 +266,8 @@ where
     #[cfg(target_os = "linux")]
     {
         if let Some(pass) = passphrase.filter(|p| !p.is_empty()) {
-            if pass.len() < 4 {
-                return Err("Encryption passphrase must be at least 4 characters.".to_string());
+            if pass.len() < 8 {
+                return Err("Encryption passphrase must be at least 8 characters.".to_string());
             }
             if !installer_script.exists() {
                 return Err(format!(

@@ -36,8 +36,8 @@ pub fn create_luks_vault_with_progress<F>(
 where
     F: FnMut(u8, &str),
 {
-    if passphrase.len() < 4 {
-        return Err("Passphrase must be at least 4 characters.".to_string());
+    if passphrase.len() < 8 {
+        return Err("Passphrase must be at least 8 characters (required by Windows BitLocker).".to_string());
     }
     if size_mb < 16 {
         return Err("Vault size must be at least 16 MB.".to_string());

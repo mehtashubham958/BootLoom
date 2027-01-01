@@ -165,7 +165,7 @@ export function VaultModal({
               type="password"
               value={vaultPassphrase}
               onChange={(e) => setVaultPassphrase(e.target.value)}
-              placeholder="Enter strong passphrase (min 4 chars)"
+              placeholder="Enter strong passphrase (min 8 chars)"
             />
           </div>
         </div>
@@ -176,7 +176,7 @@ export function VaultModal({
           </button>
           <button
             className="btn-accent"
-            disabled={!usbMount || vaultPassphrase.length < 4}
+            disabled={!usbMount || vaultPassphrase.length < 8}
             onClick={async () => {
               if (!usbMount) return;
               const dest = `${usbMount}/bootloom-vault.img`;
