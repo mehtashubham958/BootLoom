@@ -957,7 +957,11 @@ input[type="range"].persist-slider {
   width: 100%;
   max-width: 1020px;
   margin-top: auto;
-  padding-top: 10px;
+  padding: 8px 0 6px;
+  position: sticky;
+  bottom: 0;
+  z-index: 40;
+  background: var(--bg);
 }
 
 /* Header right cluster & Flag Language Picker */
