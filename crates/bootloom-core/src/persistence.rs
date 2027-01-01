@@ -65,6 +65,62 @@ pub fn create_persistence_file(
                         let tmpl_dir = base.join("resources").join("persistence-templates");
                         let raw_tmpl = tmpl_dir.join(format!("persistence_ext4_{size_mb}MB.dat"));
                         let xz_tmpl = tmpl_dir.join(format!("persistence_ext4_{size_mb}MB.dat.xz"));
+                        let size_label = match size_mb {
+                            256 => Some("256MB"),
+                            512 => Some("512MB"),
+                            1024 => Some("1GB"),
+                            2048 => Some("2GB"),
+                            4096 => Some("4GB"),
+                            _ => None,
+                        };
+                        if let Some(sz) = size_label {
+                            let label_key = if clean_label.eq_ignore_ascii_case("persistence") {
+                                "persistence"
+                            } else if clean_label.eq_ignore_ascii_case("mx-persist") {
+                                "MX-Persist"
+                            } else if clean_label.eq_ignore_ascii_case("vtoycow") {
+                                "vtoycow"
+                            } else {
+                                "casper-rw"
+                            };
+                            let sz_7z = tmpl_dir.join(format!("persistence_ext4_{sz}_{label_key}.dat.7z"));
+                            if sz_7z.is_file() {
+                                let tmp_dir = std::env::temp_dir().join(format!("bl_p_{}", std::process::id()));
+                                let _ = std::fs::remove_dir_all(&tmp_dir);
+                                let _ = std::fs::create_dir_all(&tmp_dir);
+                                let mut extracted = false;
+                                for extractor in ["tar.exe", "7z.exe"] {
+                                    let res = if extractor == "tar.exe" {
+                                        crate::drives::hidden_command(extractor)
+                                            .args(["-xf", &sz_7z.to_string_lossy(), "-C", &tmp_dir.to_string_lossy()])
+                                            .output()
+                                    } else {
+                                        crate::drives::hidden_command(extractor)
+                                            .args(["x", "-y", &format!("-o{}", tmp_dir.display()), &sz_7z.to_string_lossy()])
+                                            .output()
+                                    };
+                                    if res.is_ok_and(|o| o.status.success()) {
+                                        extracted = true;
+                                        break;
+                                    }
+                                }
+                                if extracted {
+                                    if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+                                        for e in entries.flatten() {
+                                            let p = e.path();
+                                            if p.extension().is_some_and(|x| x == "dat") {
+                                                let copy_ok = std::fs::copy(&p, dest_path).is_ok();
+                                                let _ = std::fs::remove_dir_all(&tmp_dir);
+                                                if copy_ok {
+                                                    return Ok(());
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let _ = std::fs::remove_dir_all(&tmp_dir);
+                            }
+                        }
                         if raw_tmpl.is_file() {
                             std::fs::copy(&raw_tmpl, dest_path)
                                 .map_err(|e| format!("Failed to copy persistence template: {e}"))?;

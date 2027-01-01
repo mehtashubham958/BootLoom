@@ -342,17 +342,17 @@ export function UsbWorkspaceTab({
         <div className="tool-tile">
           <div className="tool-head">
             <div>
-              <div className="tool-title">{t("themeTitle")}</div>
-              <div className="tool-desc">{t("themeDesc")}</div>
+              <div className="tool-title">ISO Checksum Calculator</div>
+              <div className="tool-desc">Verify MD5, SHA-1, SHA-256 &amp; SHA-512 hashes for any ISO or file.</div>
             </div>
             <div className="icon-box"><IconPalette /></div>
           </div>
           <button
             className="btn-secondary"
             style={{ width: "100%" }}
-            onClick={() => setShowThemeModal(true)}
+            onClick={() => onStatus("Open Sysadmin Tools → ISO / File Checksum Calculator to hash local files.")}
           >
-            {t("themeBtn")}
+            Open Checksum Tool
           </button>
         </div>
       </div>
