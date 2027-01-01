@@ -10,7 +10,6 @@ import {
   IconLock,
   IconMonitor,
   IconPackage,
-  IconPalette,
   IconUsb,
 } from "./Icons";
 
@@ -336,23 +335,6 @@ export function UsbWorkspaceTab({
             onClick={() => setShowVaultModal(true)}
           >
             {isCreatingVault ? t("vaultCreating") : t("vaultBtn")}
-          </button>
-        </div>
-
-        <div className="tool-tile">
-          <div className="tool-head">
-            <div>
-              <div className="tool-title">ISO Checksum Calculator</div>
-              <div className="tool-desc">Verify MD5, SHA-1, SHA-256 &amp; SHA-512 hashes for any ISO or file.</div>
-            </div>
-            <div className="icon-box"><IconPalette /></div>
-          </div>
-          <button
-            className="btn-secondary"
-            style={{ width: "100%" }}
-            onClick={() => setStatusMsg("Open Sysadmin Tools → ISO / File Checksum Calculator to hash local files.")}
-          >
-            Open Checksum Tool
           </button>
         </div>
       </div>
