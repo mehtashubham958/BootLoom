@@ -348,6 +348,39 @@ pub fn validate_uefi_boot_media(usb_root: &Path, efi_mount: Option<&Path>) -> Ue
     }
 
     if efi_binaries.is_empty() {
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(letter) = usb_root
+                .to_string_lossy()
+                .chars()
+                .next()
+                .filter(|c| c.is_ascii_alphabetic())
+            {
+                let ps = format!(
+                    "$p = Get-Partition -DriveLetter '{letter}' -ErrorAction SilentlyContinue; \
+if ($p) {{ \
+  $esp = Get-Partition -DiskNumber $p.DiskNumber -ErrorAction SilentlyContinue | \
+    Where-Object {{ $_.PartitionNumber -ne $p.PartitionNumber -and $_.Size -ge 16MB }} | \
+    Get-Volume -ErrorAction SilentlyContinue | \
+    Where-Object {{ $_.FileSystemLabel -eq 'VTOYEFI' -or $_.FileSystem -like 'FAT*' }} | \
+    Select-Object -First 1; \
+  if ($esp) {{ Write-Output \"ESP:$($esp.FileSystemLabel):$($esp.FileSystem)\" }} \
+}}"
+                );
+                if let Ok(out) = crate::drives::hidden_command("powershell")
+                    .args(["-NoProfile", "-Command", &ps])
+                    .output()
+                {
+                    let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if txt.starts_with("ESP:") {
+                        efi_binaries.push(format!("Hidden {txt} partition detected on same disk"));
+                    }
+                }
+            }
+        }
+    }
+
+    if efi_binaries.is_empty() {
         warnings.push("No UEFI boot binaries (EFI/BOOT/BOOTX64.EFI) found in mounted USB root or ESP.".to_string());
     }
 
