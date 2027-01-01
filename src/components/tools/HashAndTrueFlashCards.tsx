@@ -14,6 +14,7 @@ export function HashAndTrueFlashCards({
 }) {
   const { t } = useI18n();
   const [hashPath, setHashPath] = useState("");
+  const [expectedHash, setExpectedHash] = useState("");
   const [hashes, setHashes] = useState<FileHashes | null>(null);
   const [isHashing, setIsHashing] = useState(false);
   const [tfImage, setTfImage] = useState("");
@@ -31,7 +32,7 @@ export function HashAndTrueFlashCards({
             value={hashPath}
             onChange={(e) => setHashPath(e.target.value)}
             placeholder="Pick ISO / IMG to compute hashes..."
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 0 }}
           />
           <button
             className="btn-secondary"
@@ -64,20 +65,58 @@ export function HashAndTrueFlashCards({
             {isHashing ? t("workingBtn") : t("btnComputeHash")}
           </button>
         </div>
+        <input
+          type="text"
+          value={expectedHash}
+          onChange={(e) => setExpectedHash(e.target.value)}
+          placeholder="Paste expected MD5 / SHA-1 / SHA-256 / SHA-512 to compare..."
+          style={{ width: "100%", minWidth: 0 }}
+        />
         {hashes ? (
-          <pre
-            className="mono"
-            style={{
-              background: "var(--bg)",
-              padding: 8,
-              borderRadius: 6,
-              height: 92,
-              overflow: "auto",
-              userSelect: "text",
-            }}
-          >
-            {`MD5   : ${hashes.md5}\nSHA1  : ${hashes.sha1}\nSHA256: ${hashes.sha256}\nSHA512: ${hashes.sha512}`}
-          </pre>
+          <>
+            <pre
+              className="mono"
+              style={{
+                background: "var(--bg)",
+                padding: 8,
+                borderRadius: 6,
+                height: 92,
+                overflow: "auto",
+                userSelect: "text",
+                margin: 0,
+              }}
+            >
+              {`MD5   : ${hashes.md5}\nSHA1  : ${hashes.sha1}\nSHA256: ${hashes.sha256}\nSHA512: ${hashes.sha512}`}
+            </pre>
+            {expectedHash.trim() && (() => {
+              const target = expectedHash.trim().toLowerCase();
+              const matched =
+                target === hashes.md5.toLowerCase()
+                  ? "MD5"
+                  : target === hashes.sha1.toLowerCase()
+                    ? "SHA-1"
+                    : target === hashes.sha256.toLowerCase()
+                      ? "SHA-256"
+                      : target === hashes.sha512.toLowerCase()
+                        ? "SHA-512"
+                        : null;
+              return (
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    padding: "6px 10px",
+                    borderRadius: 6,
+                    background: matched ? "rgba(16, 185, 129, 0.14)" : "rgba(239, 68, 68, 0.14)",
+                    color: matched ? "#10b981" : "#ef4444",
+                    border: `1px solid ${matched ? "rgba(16, 185, 129, 0.35)" : "rgba(239, 68, 68, 0.35)"}`,
+                  }}
+                >
+                  {matched ? `MATCH — Verified against ${matched}` : "MISMATCH — Hash does not match MD5, SHA-1, SHA-256, or SHA-512"}
+                </div>
+              );
+            })()}
+          </>
         ) : (
           <div className="mono">Computes MD5, SHA-1, SHA-256 &amp; SHA-512 in a single 4 MB pass.</div>
         )}
@@ -95,7 +134,7 @@ export function HashAndTrueFlashCards({
             value={tfImage}
             onChange={(e) => setTfImage(e.target.value)}
             placeholder="Pick raw ISO / IMG (e.g. Fedora Atomic / BSD)..."
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 0 }}
           />
           <button
             className="btn-secondary"
@@ -118,7 +157,7 @@ export function HashAndTrueFlashCards({
         <div style={{ display: "flex", gap: 6 }}>
           <button
             className="btn-danger"
-            style={{ flex: 1 }}
+            style={{ flex: 1, minWidth: 0 }}
             disabled={isTrueFlashing || !selectedDrive || !tfImage.trim()}
             onClick={async () => {
               if (!selectedDrive) return;

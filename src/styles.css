@@ -926,12 +926,21 @@ input[type="range"].persist-slider {
   gap: 14px;
   align-items: stretch;
   margin-bottom: 14px;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .tools-grid-2x2 > .panel {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.tools-grid-2x2 input {
   min-width: 0;
 }
 
