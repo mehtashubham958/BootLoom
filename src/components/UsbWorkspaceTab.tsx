@@ -350,7 +350,7 @@ export function UsbWorkspaceTab({
           <button
             className="btn-secondary"
             style={{ width: "100%" }}
-            onClick={() => onStatus("Open Sysadmin Tools → ISO / File Checksum Calculator to hash local files.")}
+            onClick={() => setStatusMsg("Open Sysadmin Tools → ISO / File Checksum Calculator to hash local files.")}
           >
             Open Checksum Tool
           </button>
