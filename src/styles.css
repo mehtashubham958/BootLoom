@@ -237,21 +237,21 @@ body {
   background: radial-gradient(circle at 140px 50%, rgba(30, 80, 150, 0.28), var(--surface) 60%);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 12px 24px;
+  padding: 6px 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 22px;
+  gap: 16px;
 }
 
 .hero-brand {
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 16px;
 }
 
 .hero-logo {
-  height: 108px;
+  height: 116px;
   width: auto;
   object-fit: contain;
   display: block;
