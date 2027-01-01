@@ -76,7 +76,7 @@ jobs:
           rm -rf resources/qemu && mkdir -p resources/qemu/share
           cp "$QSRC/qemu-system-x86_64.exe" resources/qemu/
           cp "$QSRC"/*.dll resources/qemu/ || true
-          for f in edk2-x86_64-code.fd edk2-i386-vars.fd bios-256k.bin bios.bin vgabios-stdvga.bin vgabios-virtio.bin efi-e1000.rom efi-virtio.rom kvmvapic.bin linuxboot_dma.bin; do
+          for f in edk2-x86_64-code.fd edk2-i386-vars.fd bios-256k.bin bios.bin vgabios-stdvga.bin vgabios-virtio.bin efi-e1000.rom efi-e1000e.rom efi-virtio.rom kvmvapic.bin linuxboot_dma.bin; do
             [ -f "$QSRC/share/$f" ] && cp "$QSRC/share/$f" resources/qemu/share/ || true
           done
           ls -lh resources/qemu/
