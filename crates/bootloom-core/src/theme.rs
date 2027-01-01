@@ -24,7 +24,7 @@ impl Default for GrubThemeConfig {
 impl GrubThemeConfig {
     pub fn render_theme_txt(&self) -> String {
         format!(
-            r#"desktop-color: "{bg}"
+            r##"desktop-color: "{bg}"
 title-text: ""
 + boot_menu {{
   left = 18%
@@ -39,7 +39,7 @@ title-text: ""
   item_spacing = 8
   item_padding = 12
 }}
-"#,
+"##,
             bg = self.desktop_color,
             item = self.item_color
         )
