@@ -31,18 +31,20 @@ export function SysadminToolsTab({
 
   return (
     <div className="tab-container">
-      <VerifyFlashCard
-        usbRoot={usbRoot}
-        onTransferBusy={onTransferBusy}
-        onStatus={onStatus}
-      />
+      <div className="tools-grid-2x2">
+        <VerifyFlashCard
+          usbRoot={usbRoot}
+          onTransferBusy={onTransferBusy}
+          onStatus={onStatus}
+        />
 
-      <FormatterWtgCard
-        selectedDrive={selectedDrive}
-        usbRoot={usbRoot}
-        onTransferBusy={onTransferBusy}
-        onStatus={onStatus}
-      />
+        <FormatterWtgCard
+          selectedDrive={selectedDrive}
+          usbRoot={usbRoot}
+          onTransferBusy={onTransferBusy}
+          onStatus={onStatus}
+        />
+      </div>
 
       <div className="tools-grid-2x2">
         <MultiUsbSyncCloneCard
@@ -69,7 +71,9 @@ export function SysadminToolsTab({
         />
 
         <RecoveryToolkitCard onStatus={onStatus} />
+      </div>
 
+      <div className="tools-grid-2x2">
         <HashAndTrueFlashCards
           selectedDrive={selectedDrive}
           onTransferBusy={onTransferBusy}
