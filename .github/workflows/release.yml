@@ -86,7 +86,7 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf resources/persistence-templates && mkdir -p resources/persistence-templates
-          curl -sSfL "https://github.com/ventoy/backend/releases/download/v1.0/images.zip" -o vtoy-images.zip
+          curl -sSfL "https://github.com/ventoy/backend/releases/download/v5.0/images.zip" -o vtoy-images.zip
           python3 -m zipfile -e vtoy-images.zip vtoy-images-tmp
           find vtoy-images-tmp -type f \( -name "persistence_ext4_*.dat.xz" -o -name "persistence_ext4_*.dat" \) -exec cp {} resources/persistence-templates/ \;
           rm -rf vtoy-images.zip vtoy-images-tmp
