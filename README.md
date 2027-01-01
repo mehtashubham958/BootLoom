@@ -25,18 +25,18 @@
 </p>
 
 <p>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/BootLoom_0.1.22_x64-setup.exe"><img src="https://img.shields.io/badge/Windows-Installer%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Installer" /></a>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/BootLoom_0.1.22_x64_en-US.msi"><img src="https://img.shields.io/badge/Windows-MSI-005A9E?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows MSI" /></a>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/BootLoom_0.1.22_portable_x64.zip"><img src="https://img.shields.io/badge/Windows-Portable%20(.zip)-0EA5E9?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Portable ZIP" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/BootLoom_0.1.23_x64-setup.exe"><img src="https://img.shields.io/badge/Windows-Installer%20(.exe)-0078D6?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Installer" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/BootLoom_0.1.23_x64_en-US.msi"><img src="https://img.shields.io/badge/Windows-MSI-005A9E?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows MSI" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/BootLoom_0.1.23_portable_x64.zip"><img src="https://img.shields.io/badge/Windows-Portable%20(.zip)-0EA5E9?style=for-the-badge&logo=windows&logoColor=white" alt="Download Windows Portable ZIP" /></a>
   <br />
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/BootLoom_0.1.22_amd64.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-F59E0B?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux AppImage" /></a>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/BootLoom_0.1.22_amd64.deb"><img src="https://img.shields.io/badge/Debian%2FUbuntu-.deb-D70A53?style=for-the-badge&logo=debian&logoColor=white" alt="Download Debian/Ubuntu .deb" /></a>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/BootLoom-0.1.22-1.x86_64.rpm"><img src="https://img.shields.io/badge/Fedora%2FRHEL-.rpm-51A2DA?style=for-the-badge&logo=fedora&logoColor=white" alt="Download Fedora/RHEL .rpm" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/BootLoom_0.1.23_amd64.AppImage"><img src="https://img.shields.io/badge/Linux-AppImage-F59E0B?style=for-the-badge&logo=linux&logoColor=white" alt="Download Linux AppImage" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/BootLoom_0.1.23_amd64.deb"><img src="https://img.shields.io/badge/Debian%2FUbuntu-.deb-D70A53?style=for-the-badge&logo=debian&logoColor=white" alt="Download Debian/Ubuntu .deb" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/BootLoom-0.1.23-1.x86_64.rpm"><img src="https://img.shields.io/badge/Fedora%2FRHEL-.rpm-51A2DA?style=for-the-badge&logo=fedora&logoColor=white" alt="Download Fedora/RHEL .rpm" /></a>
   <br />
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/BootLoom_0.1.22_universal.dmg"><img src="https://img.shields.io/badge/macOS-Universal%20(.dmg)-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Universal DMG" /></a>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/bootloom-cli-windows-x86_64.exe"><img src="https://img.shields.io/badge/CLI-Windows-334155?style=for-the-badge&logo=windowsterminal&logoColor=white" alt="Download Windows CLI" /></a>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/bootloom-cli-linux-x86_64"><img src="https://img.shields.io/badge/CLI-Linux-334155?style=for-the-badge&logo=gnubash&logoColor=white" alt="Download Linux CLI" /></a>
-  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.22/bootloom-cli-macos-universal"><img src="https://img.shields.io/badge/CLI-macOS-334155?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS CLI" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/BootLoom_0.1.23_universal.dmg"><img src="https://img.shields.io/badge/macOS-Universal%20(.dmg)-111827?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS Universal DMG" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/bootloom-cli-windows-x86_64.exe"><img src="https://img.shields.io/badge/CLI-Windows-334155?style=for-the-badge&logo=windowsterminal&logoColor=white" alt="Download Windows CLI" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/bootloom-cli-linux-x86_64"><img src="https://img.shields.io/badge/CLI-Linux-334155?style=for-the-badge&logo=gnubash&logoColor=white" alt="Download Linux CLI" /></a>
+  <a href="https://github.com/mehtashubham958/BootLoom/releases/download/v0.1.23/bootloom-cli-macos-universal"><img src="https://img.shields.io/badge/CLI-macOS-334155?style=for-the-badge&logo=apple&logoColor=white" alt="Download macOS CLI" /></a>
 </p>
 
 </div>
