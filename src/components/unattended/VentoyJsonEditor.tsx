@@ -499,7 +499,7 @@ export function VentoyJsonEditor({
 
       {/* Removable Chips Summary */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-        {vConfig.menu_alias.map((a) => (
+        {(vConfig.menu_alias || []).map((a) => (
           <RemoveChip
             key={`alias:${a.image}`}
             label={`alias: ${a.image} -> ${a.alias}`}
