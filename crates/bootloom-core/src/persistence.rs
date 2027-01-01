@@ -491,12 +491,23 @@ pub fn extend_bootloom_persistence_with_pass(
                 extend_script.display()
             ));
         }
+        // Stage ExtendPersistentImg.sh outside the AppImage FUSE mount so root (pkexec) can read it
+        let staged_extend = std::env::temp_dir().join(format!(
+            "bootloom_ExtendPersistentImg_{}.sh",
+            std::process::id()
+        ));
+        std::fs::copy(&extend_script, &staged_extend).map_err(|e| {
+            format!(
+                "Failed to stage ExtendPersistentImg.sh from {}: {e}",
+                extend_script.display()
+            )
+        })?;
         let args = [
             "sh".to_string(),
             "-c".to_string(),
             r#"set -e; SRC="$1"; shift; STG=$(mktemp -d /tmp/bl_estage_XXXXXX); chmod 700 "$STG"; trap 'rm -rf "$STG"' EXIT; cp "$SRC" "$STG/ExtendPersistentImg.sh"; chmod +x "$STG/ExtendPersistentImg.sh"; cd "$STG" && bash "$STG/ExtendPersistentImg.sh" "$@""#.to_string(),
             "bootloom-extend".to_string(),
-            extend_script.to_string_lossy().into_owned(),
+            staged_extend.to_string_lossy().into_owned(),
             dat_path.to_string_lossy().into_owned(),
             delta_mb.to_string(),
         ];
