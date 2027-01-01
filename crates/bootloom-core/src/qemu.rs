@@ -284,7 +284,6 @@ pub fn launch_qemu_with_options(opts: &QemuLaunchOptions) -> Result<Child, Strin
     args.extend(["-cpu".into(), "max".into()]);
     args.extend(["-m".into(), opts.memory_mb.max(512).to_string()]);
     args.extend(["-smp".into(), "2".into()]);
-    args.extend(["-nic".into(), "none".into()]);
 
     if opts.use_uefi {
         if let Some(ovmf) = find_ovmf_firmware() {
