@@ -57,6 +57,19 @@ pub fn find_qemu_binary() -> Option<PathBuf> {
 }
 
 pub fn find_ovmf_firmware() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(base) = exe.parent() {
+            let bundled = base
+                .join("resources")
+                .join("qemu")
+                .join("share")
+                .join("edk2-x86_64-code.fd");
+            if bundled.is_file() {
+                return Some(bundled);
+            }
+        }
+    }
+
     #[cfg(target_os = "windows")]
     let candidates: &[&str] = &[
         r"C:\Program Files\qemu\share\edk2-x86_64-code.fd",
@@ -251,6 +264,11 @@ pub fn launch_qemu_with_options(opts: &QemuLaunchOptions) -> Result<Child, Strin
     }
 
     let mut args: Vec<String> = Vec::new();
+    if let Some(share_dir) = qemu_bin.parent().map(|p| p.join("share")) {
+        if share_dir.is_dir() {
+            args.extend(["-L".into(), share_dir.display().to_string()]);
+        }
+    }
     let machine = if opts.use_accel {
         #[cfg(target_os = "linux")]
         { "q35,accel=kvm:tcg" }
