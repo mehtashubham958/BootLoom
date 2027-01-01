@@ -1,6 +1,6 @@
 [package]
 name = "bootloom-core"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2021"
 description = "Core disk management, ISO verification, and automation library for BootLoom."
 
