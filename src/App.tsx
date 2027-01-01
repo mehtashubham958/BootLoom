@@ -559,6 +559,18 @@ export function App() {
                   />
                 </div>
                 <span className="progress-pct">{isIndeterminate ? "..." : `${taskPct}%`}</span>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{ padding: "2px 8px", fontSize: 11, minHeight: "unset" }}
+                  onClick={() => {
+                    setIsBusy(false);
+                    setTaskPct(0);
+                    setStatusMsg("Task cancelled.");
+                  }}
+                >
+                  Cancel
+                </button>
               </div>
             )}
           </div>
