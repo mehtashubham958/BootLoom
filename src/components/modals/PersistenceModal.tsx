@@ -81,7 +81,8 @@ export function PersistenceModal({
           <>
             <div className="info-banner">
               Saves installed packages, Wi-Fi networks, and files across live Linux USB reboots.
-              Adding a passphrase encrypts the persistence overlay with <strong>LUKS2</strong> (Linux).
+              <strong> Encrypted persistence (LUKS2) is Linux-only</strong> — on Windows, leave the
+              passphrase blank for unencrypted persistence, or use <strong>Sysadmin Vault (BitLocker .vhd)</strong> for encrypted storage.
             </div>
 
             {isFat32 && (

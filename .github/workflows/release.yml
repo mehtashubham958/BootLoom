@@ -80,6 +80,17 @@ jobs:
             [ -f "$QSRC/share/$f" ] && cp "$QSRC/share/$f" resources/qemu/share/ || true
           done
           ls -lh resources/qemu/
+      - name: Bundle Ventoy ext4 persistence templates on Windows
+        if: matrix.os == 'windows-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf resources/persistence-templates && mkdir -p resources/persistence-templates
+          curl -sSfL "https://github.com/ventoy/backend/releases/download/v1.0/images.zip" -o vtoy-images.zip
+          python3 -m zipfile -e vtoy-images.zip vtoy-images-tmp
+          find vtoy-images-tmp -type f \( -name "persistence_ext4_*.dat.xz" -o -name "persistence_ext4_*.dat" \) -exec cp {} resources/persistence-templates/ \;
+          rm -rf vtoy-images.zip vtoy-images-tmp
+          ls -lh resources/persistence-templates/
       - name: Build CLI (macOS universal)
         if: matrix.os == 'macos-latest'
         run: |
@@ -154,5 +165,6 @@ jobs:
           cp -r resources/theme "$STAGE/resources/"
           cp -r resources/installer-win "$STAGE/resources/"
           [ -d resources/qemu ] && cp -r resources/qemu "$STAGE/resources/" || true
+          [ -d resources/persistence-templates ] && cp -r resources/persistence-templates "$STAGE/resources/" || true
           python3 -m zipfile -c "$PORTABLE_ZIP" portable-stage/*
           gh release upload "$GITHUB_REF_NAME" "$PORTABLE_ZIP" --clobber

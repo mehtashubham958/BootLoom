@@ -9,7 +9,8 @@
       "../resources/installer-win/plugin/ventoy/theme/*": "resources/installer-win/plugin/ventoy/theme/",
       "../resources/installer-win/plugin/ventoy/theme/icons/*": "resources/installer-win/plugin/ventoy/theme/icons/",
       "../resources/qemu/*": "resources/qemu/",
-      "../resources/qemu/share/*": "resources/qemu/share/"
+      "../resources/qemu/share/*": "resources/qemu/share/",
+      "../resources/persistence-templates/*": "resources/persistence-templates/"
     }
   }
 }
