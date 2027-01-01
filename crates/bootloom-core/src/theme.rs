@@ -29,9 +29,9 @@ title-text: "{title}"
 title-color: "{sel}"
 + boot_menu {{
   left = 15%
-  top = 20%
+  top = 34%
   width = 70%
-  height = 60%
+  height = 50%
   item_color = "{item}"
   selected_item_color = "{sel}"
   item_height = 32

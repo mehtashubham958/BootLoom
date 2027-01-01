@@ -9,7 +9,7 @@ terminal-box: "terminal_box_*.png"
 + boot_menu {
   left = 10%
   width = 80%
-  top = 29%
+  top = 34%
   height = 55%
 
   menu_pixmap_style = "menu_*.png"
