@@ -31,6 +31,13 @@ export function SysadminToolsTab({
 
   return (
     <div className="tab-container">
+      <FormatterWtgCard
+        selectedDrive={selectedDrive}
+        usbRoot={usbRoot}
+        onTransferBusy={onTransferBusy}
+        onStatus={onStatus}
+      />
+
       <div className="tools-grid-2x2">
         <VerifyFlashCard
           usbRoot={usbRoot}
@@ -38,12 +45,7 @@ export function SysadminToolsTab({
           onStatus={onStatus}
         />
 
-        <FormatterWtgCard
-          selectedDrive={selectedDrive}
-          usbRoot={usbRoot}
-          onTransferBusy={onTransferBusy}
-          onStatus={onStatus}
-        />
+        <RecoveryToolkitCard onStatus={onStatus} />
       </div>
 
       <div className="tools-grid-2x2">
@@ -63,17 +65,15 @@ export function SysadminToolsTab({
           onTransferBusy={onTransferBusy}
           onStatus={onStatus}
         />
+      </div>
 
+      <div className="tools-grid-2x2">
         <VirtualLinkCard
           usbRoot={usbRoot}
           onTransferBusy={onTransferBusy}
           onStatus={onStatus}
         />
 
-        <RecoveryToolkitCard onStatus={onStatus} />
-      </div>
-
-      <div className="tools-grid-2x2">
         <HashAndTrueFlashCards
           selectedDrive={selectedDrive}
           onTransferBusy={onTransferBusy}

@@ -332,12 +332,23 @@ where
                 ));
             }
             let _ = validate_fs_type(fs_type)?;
+            // Stage CreatePersistentImg.sh outside the AppImage FUSE mount so root (pkexec) can read it
+            let staged_script = std::env::temp_dir().join(format!(
+                "bootloom_CreatePersistentImg_{}.sh",
+                std::process::id()
+            ));
+            std::fs::copy(&installer_script, &staged_script).map_err(|e| {
+                format!(
+                    "Failed to stage CreatePersistentImg.sh from {}: {e}",
+                    installer_script.display()
+                )
+            })?;
             let mut args = vec![
                 "sh".to_string(),
                 "-c".to_string(),
                 r#"set -e; SRC="$1"; shift; STG=$(mktemp -d /tmp/bl_pstage_XXXXXX); chmod 700 "$STG"; trap 'rm -rf "$STG"' EXIT; cp "$SRC" "$STG/CreatePersistentImg.sh"; chmod +x "$STG/CreatePersistentImg.sh"; cd "$STG" && bash "$STG/CreatePersistentImg.sh" "$@""#.to_string(),
                 "bootloom-persist".to_string(),
-                installer_script.to_string_lossy().into_owned(),
+                staged_script.to_string_lossy().into_owned(),
                 "-s".to_string(),
                 size_mb.to_string(),
                 "-t".to_string(),
